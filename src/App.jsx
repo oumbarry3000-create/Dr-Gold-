@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { initializeApp } from "firebase/app";
 import {
   getAuth,
@@ -62,6 +62,33 @@ const TechFusionLogoSmall = ({ size = 32 }) => (
   </svg>
 );
 
+// ─── V18 : MODAL DE CONFIRMATION DE SUPPRESSION ───────────────────────────────
+const ConfirmDeleteModal = ({ data, onCancel, onConfirm }) => {
+  if (!data) return null;
+  return (
+    <div
+      style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.75)", backdropFilter: "blur(5px)", zIndex: 300, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}
+      onClick={e => e.target === e.currentTarget && onCancel()}
+    >
+      <div style={{ background: "#0f1525", border: "1px solid #141d2e", borderRadius: 18, padding: 26, width: "100%", maxWidth: 360, textAlign: "center" }}>
+        <div style={{ fontSize: 36, marginBottom: 14 }}>⚠️</div>
+        <div style={{ fontSize: 16, fontWeight: 800, color: "#dde3f0", marginBottom: 8 }}>{data.title || "Confirmer la suppression"}</div>
+        <p style={{ fontSize: 13, color: "#3d5070", lineHeight: 1.6, marginBottom: 22 }}>{data.message}</p>
+        <div style={{ display: "flex", gap: 9 }}>
+          <button
+            style={{ flex: 1, background: "transparent", color: "#64748b", border: "1px solid #141d2e", borderRadius: 9, padding: "9px 18px", cursor: "pointer", fontFamily: "system-ui,sans-serif", fontSize: 13 }}
+            onClick={onCancel}
+          >Annuler</button>
+          <button
+            style={{ flex: 1, background: "rgba(239,68,68,.12)", color: "#ef4444", border: "1px solid rgba(239,68,68,.25)", borderRadius: 9, padding: "9px 18px", cursor: "pointer", fontFamily: "system-ui,sans-serif", fontSize: 13, fontWeight: 700 }}
+            onClick={onConfirm}
+          >🗑️ Supprimer définitivement</button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 // ─── HELPERS ─────────────────────────────────────────────────────────────────
 const now = () => new Date().toISOString().slice(0, 16).replace("T", " ");
 const today = () => new Date().toISOString().slice(0, 10);
@@ -83,6 +110,11 @@ const getMoisAnneeLabel = (d) => {
   return `${MOIS_NOMS[dt.getMonth()]} ${dt.getFullYear()}`;
 };
 
+const normalize = (str) => {
+  if (!str) return "";
+  return str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+};
+
 // ─── STATUT CONFIG ───────────────────────────────────────────────────────────
 const STATUT_CONFIG = {
   "Actif":      { bg: "rgba(16,185,129,.12)", color: "#10b981", border: "rgba(16,185,129,.3)", ico: "✅" },
@@ -99,19 +131,19 @@ const getRappelInfo = (s) => {
   return null;
 };
 
-// ─── GROQ IA ─────────────────────────────────────────────────────────────────
-const GROQ_KEY = import.meta.env.VITE_GROQ_KEY;
-const GROQ_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct";
-
-// ─── TARIFS : dynamiques depuis Firestore (voir getTarif dans le composant) ──
-
-// Firestore schema V17:
-// services/{id}     → { nom, createdBy, createdAt }
-// emails/{id}       → { serviceId, adresse, createdBy, createdAt }
-// subscribers/{id}  → { emailId, nom, mois, prix, remise, net, dateAbonnement, dateFin, statut, service }
-//   remise = montant en FCFA (optionnel, 0 par défaut)
-//   net    = prix - remise
-// transactions/{id}, depenses/{id}, logs/{id}, history/{id} identiques V16
+const TARIFS = {
+  "Netflix": 2500,
+  "ChatGPT": 2000,
+  "Prime":   2000,
+  "Spotify": 2000,
+  "CapCut":  3000,
+  "Crunchyroll": 3000,
+};
+const getTarif = (service) => {
+  if (!service) return 0;
+  const key = Object.keys(TARIFS).find(k => service.toLowerCase().includes(k.toLowerCase()));
+  return key ? TARIFS[key] : 0;
+};
 
 export default function TechFusion() {
   // ── Auth state ──────────────────────────────────────────────────────────────
@@ -148,8 +180,15 @@ export default function TechFusion() {
   const [rechercheQuery, setRechercheQuery] = useState("");
   const [rechercheStatut, setRechercheStatut] = useState("Tous");
 
+  // ── Recherches contextuelles ───────────────────────────────────────────────
+  const [subscriberSearch, setSubscriberSearch] = useState("");
+  const [emailSearch, setEmailSearch] = useState("");
+  const [paymentSearch, setPaymentSearch] = useState("");
+  const [expenseSearch, setExpenseSearch] = useState("");
+  const [historySearch, setHistorySearch] = useState("");
+
   // ── Historique ───────────────────────────────────────────────────────────────
-  const [histMoisSelIdx, setHistMoisSelIdx] = useState(null);
+  const [selectedHistoryId, setSelectedHistoryId] = useState(null);
   const [histDropdownOpen, setHistDropdownOpen] = useState(false);
 
   // ── Rappels ──────────────────────────────────────────────────────────────────
@@ -159,17 +198,11 @@ export default function TechFusion() {
   const [renewPrixOverride, setRenewPrixOverride] = useState("");
   const [renewNetOverride, setRenewNetOverride] = useState("");
   const [renewDateFinOverride, setRenewDateFinOverride] = useState("");
+  const [renewDateDebut, setRenewDateDebut] = useState(""); // MODIFICATION
 
   // ── Modals ───────────────────────────────────────────────────────────────────
   const [showNewService, setShowNewService] = useState(false);
   const [newServiceNom, setNewServiceNom] = useState("");
-  const [newServicePrix, setNewServicePrix] = useState("");
-  const [showEditService, setShowEditService] = useState(false);
-  const [editServiceData, setEditServiceData] = useState({ id: "", nom: "", prixMois: "" });
-  const [showEditEmail, setShowEditEmail] = useState(false);
-  const [editEmailData, setEditEmailData] = useState({ id: "", adresse: "" });
-  const [showEditDep, setShowEditDep] = useState(false);
-  const [editDepData, setEditDepData] = useState({ id: "", date: "", montant: "", service: "", motif: "" });
   const [showNewEmail, setShowNewEmail] = useState(false);
   const [newEmailAdresse, setNewEmailAdresse] = useState("");
   const [showAddSub, setShowAddSub] = useState(false);
@@ -177,23 +210,12 @@ export default function TechFusion() {
   const [movingSubId, setMovingSubId] = useState(null);
   const [moveTargetEmailId, setMoveTargetEmailId] = useState("");
   const [showAddDep, setShowAddDep] = useState(false);
-  const [showDelHist, setShowDelHist] = useState(false);
-  // newSub : remise en FCFA (optionnel)
-  const [newSub, setNewSub] = useState({ nom: "", mois: "", prix: "", remise: "", statut: "Actif", dateAbonnement: "", dateFin: "" });
+  const [confirmDelete, setConfirmDelete] = useState(null);
+  const [newSub, setNewSub] = useState({ nom: "", mois: "", prix: "", remise: "", statut: "Actif", dateDebut: "", dateFin: "" }); // MODIFICATION
   const [newDep, setNewDep] = useState({ date: "", montant: "", service: "", motif: "" });
 
-  // ── V17 : Modal édition depuis profil ────────────────────────────────────────
   const [editModalSubId, setEditModalSubId] = useState(null);
-  const [editSub, setEditSub] = useState({ mois: "", prix: "", remise: "", dateAbonnement: "", dateFin: "" });
-  const [showReset, setShowReset] = useState(false);
-
-  // ── IA Chat ──────────────────────────────────────────────────────────────────
-  const [aiOpen, setAiOpen] = useState(false);
-  const [aiMessages, setAiMessages] = useState([{ role: "assistant", content: "Salut ! Je suis ton Admin IA TechFusion 🤖\nPose-moi une question sur tes abonnés, tes finances, ou demande-moi d'effectuer une action." }]);
-  const [aiInput, setAiInput] = useState("");
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiPendingAction, setAiPendingAction] = useState(null);
-  const aiEndRef = useRef(null);
+  const [editSub, setEditSub] = useState({ mois: "", prix: "", remise: "", dateDebut: "", dateFin: "" }); // MODIFICATION
 
   // ── Firebase Auth listener ───────────────────────────────────────────────────
   useEffect(() => {
@@ -264,7 +286,19 @@ export default function TechFusion() {
       const todayStr = today();
       for (const s of subscribers) {
         if (s.statut === "Actif" && s.dateFin && s.dateFin < todayStr) {
-          await updateDoc(doc(db, "subscribers", s.id), { statut: "Inactif", expiredAuto: true });
+          await updateDoc(doc(db, "subscribers", s.id), {
+            statut: "Inactif",
+            expiredAuto: true,
+            renewalMissedCount: (s.renewalMissedCount || 0) + 1,
+          });
+        }
+      }
+      for (const s of subscribers) {
+        if (s.statut === "Inactif" && s.dateFin && daysUntil(s.dateFin) < -30) {
+          try {
+            await deleteDoc(doc(db, "subscribers", s.id));
+            await addLog(`Suppression automatique (J+30) de l'abonne "${s.nom}" — expire le ${fmtDate(s.dateFin)}`);
+          } catch (e) { console.error("Auto-delete J+30 error:", e); }
         }
       }
     };
@@ -287,9 +321,18 @@ export default function TechFusion() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  useEffect(() => {
-    if (aiOpen) aiEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [aiMessages, aiOpen]);
+  // ── V18 : Confirmation de suppression ──────────────────────────────────────
+  const requestDelete = (message, action, title) => {
+    setConfirmDelete({ title, message, action });
+  };
+  const runConfirmedDelete = async () => {
+    if (!confirmDelete) return;
+    try {
+      await confirmDelete.action();
+    } finally {
+      setConfirmDelete(null);
+    }
+  };
 
   // ── Log helper ───────────────────────────────────────────────────────────────
   const addLog = useCallback(async (action) => {
@@ -340,40 +383,18 @@ export default function TechFusion() {
     setDbReady(false);
   };
 
-  // ── getTarif dynamique (lit prixMois depuis Firestore) ──────────────────────
-  const getTarif = (serviceNom) => {
-    if (!serviceNom) return 0;
-    const svc = services.find(s => serviceNom.toLowerCase().includes((s.nom || "").toLowerCase()) || (s.nom || "").toLowerCase() === serviceNom.toLowerCase());
-    return svc?.prixMois || 0;
-  };
-
   // ── SERVICES CRUD ────────────────────────────────────────────────────────────
   const createService = async () => {
     if (!newServiceNom.trim()) return showToast("Nom requis", "error");
-    if (!newServicePrix || parseFloat(newServicePrix) <= 0) return showToast("Prix / mois requis", "error");
     try {
       await addDoc(collection(db, "services"), {
         nom: newServiceNom.trim(),
-        prixMois: parseFloat(newServicePrix) || 0,
         createdBy: currentAdmin.name,
         createdAt: now(),
       });
-      await addLog(`A cree le service "${newServiceNom.trim()}" (${newServicePrix} FCFA/mois)`);
-      setNewServiceNom(""); setNewServicePrix(""); setShowNewService(false);
+      await addLog(`A cree le service "${newServiceNom.trim()}"`);
+      setNewServiceNom(""); setShowNewService(false);
       showToast(`Service "${newServiceNom.trim()}" créé !`);
-    } catch (e) { showToast("Erreur Firestore", "error"); }
-  };
-
-  const updateService = async () => {
-    if (!editServiceData.nom.trim()) return showToast("Nom requis", "error");
-    try {
-      await updateDoc(doc(db, "services", editServiceData.id), {
-        nom: editServiceData.nom.trim(),
-        prixMois: parseFloat(editServiceData.prixMois) || 0,
-      });
-      await addLog(`A modifie le service "${editServiceData.nom.trim()}"`);
-      setShowEditService(false);
-      showToast("Service modifié !");
     } catch (e) { showToast("Erreur Firestore", "error"); }
   };
 
@@ -410,16 +431,6 @@ export default function TechFusion() {
     } catch (e) { showToast("Erreur Firestore", "error"); }
   };
 
-  const updateEmail = async () => {
-    if (!editEmailData.adresse.trim()) return showToast("Adresse requise", "error");
-    try {
-      await updateDoc(doc(db, "emails", editEmailData.id), { adresse: editEmailData.adresse.trim() });
-      await addLog(`A modifie l'email vers "${editEmailData.adresse.trim()}"`);
-      setShowEditEmail(false);
-      showToast("Email modifié !");
-    } catch (e) { showToast("Erreur Firestore", "error"); }
-  };
-
   const deleteEmail = async (id) => {
     const em = emails.find(x => x.id === id);
     try {
@@ -444,17 +455,16 @@ export default function TechFusion() {
 
     const moisNum = parseInt(newSub.mois);
     const tarif = getTarif(serviceNom);
-    const dateAbo = newSub.dateAbonnement || today();
-    // dateFin : manuelle si fournie, sinon calculée depuis dateAbo + mois
-    const dateFin = newSub.dateFin || (() => {
+    const dateAbo = newSub.dateDebut || today();
+    let dateFin = newSub.dateFin;
+    if (!dateFin && moisNum > 0) {
       const d = new Date(dateAbo);
       d.setMonth(d.getMonth() + moisNum);
-      return d.toISOString().slice(0, 10);
-    })();
+      dateFin = d.toISOString().slice(0, 10);
+    }
 
     const prixCalc = tarif * moisNum;
     const prixFinal = newSub.prix !== "" ? parseFloat(newSub.prix) || 0 : prixCalc;
-    // remise en FCFA (optionnelle)
     const remiseFCFA = newSub.remise !== "" ? parseFloat(newSub.remise) || 0 : 0;
     const netFinal = Math.max(0, prixFinal - remiseFCFA);
 
@@ -475,11 +485,11 @@ export default function TechFusion() {
       dateAbonnement: dateAbo,
       dateFin: dateFin,
       statut: newSub.statut,
+      renewalMissedCount: 0,
     };
 
     try {
       const docRef = await addDoc(collection(db, "subscribers"), subData);
-      // Transaction enregistrée avec le net (après remise) — comptabilisé à la date du paiement
       if (subData.statut !== "En attente") {
         await addDoc(collection(db, "transactions"), {
           abonneId: docRef.id,
@@ -492,7 +502,7 @@ export default function TechFusion() {
         });
       }
       await addLog(`A ajoute l'abonne "${subData.nom}" [${subData.statut}]${remiseFCFA > 0 ? ` remise ${remiseFCFA.toLocaleString()} FCFA` : ""}`);
-      setNewSub({ nom: "", mois: "", prix: "", remise: "", statut: "Actif" });
+      setNewSub({ nom: "", mois: "", prix: "", remise: "", statut: "Actif", dateDebut: "", dateFin: "" });
       setShowAddSub(false);
       showToast("Abonné ajouté !");
     } catch (e) { showToast("Erreur Firestore", "error"); }
@@ -545,14 +555,14 @@ export default function TechFusion() {
     } catch (e) { showToast("Erreur Firestore", "error"); }
   };
 
-  // ── V17 : ÉDITION DEPUIS LE PROFIL ───────────────────────────────────────────
+  // ── ÉDITION ──────────────────────────────────────────────────────────────────
   const openEditModal = (s) => {
     setEditModalSubId(s.id);
     setEditSub({
       mois: s.mois?.toString() || "",
       prix: s.prix?.toString() || "",
       remise: s.remise?.toString() || "",
-      dateAbonnement: s.dateAbonnement || "",
+      dateDebut: s.dateAbonnement || "",
       dateFin: s.dateFin || "",
     });
   };
@@ -570,13 +580,13 @@ export default function TechFusion() {
     const remiseFCFA = editSub.remise !== "" ? parseFloat(editSub.remise) || 0 : 0;
     const netFinal = Math.max(0, prixFinal - remiseFCFA);
 
-    // Dates : manuelles si modifiées, sinon auto-calculées
-    const newDateAbo = editSub.dateAbonnement || s.dateAbonnement || today();
-    const newDateFin = editSub.dateFin || (() => {
-      const d = new Date(newDateAbo);
+    const dateDebut = editSub.dateDebut || s.dateAbonnement || today();
+    let dateFin = editSub.dateFin;
+    if (!dateFin && moisNum > 0) {
+      const d = new Date(dateDebut);
       d.setMonth(d.getMonth() + moisNum);
-      return d.toISOString().slice(0, 10);
-    })();
+      dateFin = d.toISOString().slice(0, 10);
+    }
 
     try {
       await updateDoc(doc(db, "subscribers", editModalSubId), {
@@ -584,28 +594,20 @@ export default function TechFusion() {
         prix: prixFinal,
         remise: remiseFCFA,
         net: netFinal,
-        dateAbonnement: newDateAbo,
-        dateFin: newDateFin,
+        dateAbonnement: dateDebut,
+        dateFin: dateFin,
       });
-      const txExistante = transactions
-        .filter(t => t.abonneId === editModalSubId)
-        .sort((a, b) => (b.datePaiement || "").localeCompare(a.datePaiement || ""))
-        [0];
-      if (txExistante) {
-        await updateDoc(doc(db, "transactions", txExistante.id), {
-          montant: netFinal,
-        });
-      }
-      await addLog(`A modifie le profil de "${s.nom}" : ${moisNum} mois, ${prixFinal.toLocaleString()} F, remise ${remiseFCFA.toLocaleString()} F, net ${netFinal.toLocaleString()} F, fin ${fmtDate(newDateFin)}`);
+      await addLog(`A modifie le profil de "${s.nom}" : ${moisNum} mois, ${prixFinal.toLocaleString()} F, remise ${remiseFCFA.toLocaleString()} F, net ${netFinal.toLocaleString()} F, début ${fmtDate(dateDebut)}, fin ${fmtDate(dateFin)}`);
       showToast(`✅ ${s.nom} mis à jour`);
       setEditModalSubId(null);
     } catch (e) { showToast("Erreur Firestore", "error"); }
   };
 
-  // ── Renouvellement ───────────────────────────────────────────────────────────
+  // ── Renouvellement ──────────────────────────────────────────────────────────
   const renewSubscriber = (id) => {
     setRenewModalSubId(id);
     setRenewMois(""); setRenewPrixOverride(""); setRenewNetOverride(""); setRenewDateFinOverride("");
+    setRenewDateDebut(today());
   };
 
   const confirmRenew = async () => {
@@ -616,11 +618,13 @@ export default function TechFusion() {
     if (moisAdd <= 0) return showToast("Nombre de mois invalide", "error");
 
     const tarif = getTarif(s.service);
-    const newDateAbo = today();
-    const finObj = new Date(newDateAbo);
-    finObj.setMonth(finObj.getMonth() + moisAdd);
-    const newFinAuto = finObj.toISOString().slice(0, 10);
-    const newFin = renewDateFinOverride || newFinAuto;
+    const newDateAbo = renewDateDebut || today();
+    let newFin = renewDateFinOverride;
+    if (!newFin && moisAdd > 0) {
+      const d = new Date(newDateAbo);
+      d.setMonth(d.getMonth() + moisAdd);
+      newFin = d.toISOString().slice(0, 10);
+    }
     const prixCalc = tarif * moisAdd;
     const prixFinal = renewPrixOverride !== "" ? parseFloat(renewPrixOverride) || 0 : prixCalc;
     const netFinal = renewNetOverride !== "" ? parseFloat(renewNetOverride) || 0 : prixFinal;
@@ -635,6 +639,7 @@ export default function TechFusion() {
         net: netFinal,
         statut: "Actif",
         expiredAuto: false,
+        renewalMissedCount: 0,
       });
       const em = emails.find(e => e.id === s.emailId);
       await addDoc(collection(db, "transactions"), {
@@ -681,29 +686,6 @@ export default function TechFusion() {
     } catch (e) { showToast("Erreur Firestore", "error"); }
   };
 
-  const updateDepense = async () => {
-    if (!editDepData.date || !editDepData.montant) return showToast("Date et montant requis", "error");
-    try {
-      await updateDoc(doc(db, "depenses", editDepData.id), {
-        date: editDepData.date,
-        montant: parseFloat(editDepData.montant) || 0,
-        service: editDepData.service,
-        motif: editDepData.motif,
-      });
-      await addLog(`A modifie une depense (${editDepData.service})`);
-      setShowEditDep(false);
-      showToast("Dépense modifiée !");
-    } catch (e) { showToast("Erreur Firestore", "error"); }
-  };
-
-  const deleteTransaction = async (id, nom) => {
-    try {
-      await deleteDoc(doc(db, "transactions", id));
-      await addLog(`A supprime une transaction (${nom})`);
-      showToast("Transaction supprimée", "error");
-    } catch (e) { showToast("Erreur Firestore", "error"); }
-  };
-
   // ── HISTORY ──────────────────────────────────────────────────────────────────
   const deleteHistoryItem = async (id) => {
     try {
@@ -717,7 +699,6 @@ export default function TechFusion() {
     try {
       for (const h of history) await deleteDoc(doc(db, "history", h.id));
       await addLog("A efface tout l'historique");
-      setShowDelHist(false);
       showToast("Historique effacé", "error");
     } catch (e) { showToast("Erreur Firestore", "error"); }
   };
@@ -729,219 +710,64 @@ export default function TechFusion() {
     } catch (e) { showToast("Erreur Firestore", "error"); }
   };
 
-  // ── IA GROQ ──────────────────────────────────────────────────────────────────
-  const buildAiPrompt = () => {
-    const dt = new Date().toLocaleDateString("fr-FR", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
-    const enrichedSubs = subscribers.map(s => {
-      const em = emails.find(e => e.id === s.emailId);
-      return { id: s.id, nom: s.nom, statut: s.statut, service: s.service, emailAdresse: em?.adresse || "", emailId: s.emailId, mois: s.mois, net: s.net, dateFin: s.dateFin };
-    });
-    const topTx = [...transactions].sort((a,b) => (b.datePaiement||"").localeCompare(a.datePaiement||"")).slice(0,30);
-    const totalRev2 = transactions.reduce((s,t) => s+(t.montant||0),0);
-    const totalDep2 = depenses.reduce((s,d) => s+(d.montant||0),0);
-    return `Tu es "Admin IA TechFusion", assistant intégré de gestion d'abonnements. Tu tutoies les admins et réponds toujours en français. Sois concis et précis.
-
-Date : ${dt}
-Admin connecté : ${currentAdmin?.name || "Admin"}
-
-== DONNÉES LIVE ==
-SERVICES: ${JSON.stringify(services.map(s=>({id:s.id,nom:s.nom})))}
-EMAILS: ${JSON.stringify(emails.map(e=>({id:e.id,adresse:e.adresse,service:services.find(s=>s.id===e.serviceId)?.nom||""})))}
-ABONNÉS (${subscribers.length}): ${JSON.stringify(enrichedSubs)}
-TRANSACTIONS (30 récentes): ${JSON.stringify(topTx)}
-DÉPENSES: ${JSON.stringify(depenses)}
-STATS: actifs=${subscribers.filter(s=>s.statut==="Actif").length}, inactifs=${subscribers.filter(s=>s.statut==="Inactif").length}, en_attente=${subscribers.filter(s=>s.statut==="En attente").length}, revenus_total=${totalRev2.toLocaleString()}F, depenses_total=${totalDep2.toLocaleString()}F, capital=${(totalRev2-totalDep2).toLocaleString()}F
-TARIFS ACTUELS (dynamiques depuis Firestore): ${services.map(s => `${s.nom}=${s.prixMois||0}FCFA/mois`).join(", ") || "aucun service configuré"}
-
-== RÈGLES IMPORTANTES ==
-- Pour toute ACTION FIRESTORE : décris ce que tu vas faire, termine par "Confirmer ? (oui/non)"
-- Si infos manquantes, demande AVANT de proposer l'action
-- Pour QUESTIONS/STATS/ANALYSES : réponds directement sans demander confirmation
-- Si l'utilisateur dit "oui" en réponse à une confirmation, renvoie UNIQUEMENT : ACTION:{"action":"NOM","params":{...}}
-- N'invente jamais d'ID, utilise ceux fournis dans les données
-
-== ACTIONS DISPONIBLES ==
-deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} | aiRenew:{id,mois,net?} | aiAddSub:{nom,emailId,mois,remise?,statut?} | aiMoveSub:{subId,targetEmailId} | aiEditSub:{id,mois,prix?,remise?} | aiCreateService:{nom,prixMois} | aiEditService:{id,nom?,prixMois?} | deleteService:{id} | aiCreateEmail:{adresse,serviceId} | aiEditEmail:{id,adresse} | deleteEmail:{id} | aiAddDepense:{date,montant,service,motif?} | aiEditDepense:{id,date?,montant?,service?,motif?} | deleteDepense:{id,service} | deleteTransaction:{id,nom} | deleteHistoryItem:{id} | clearHistory:{} | clearLogs:{}`;
-  };
-
-  const aiExecute = async ({ action, params }) => {
-    switch (action) {
-      case "deleteSubscriber": return deleteSubscriber(params.id);
-      case "toggleStatut": return toggleStatut(params.id, params.statut);
-      case "aiRenew": {
-        const s = subscribers.find(x => x.id === params.id); if (!s) return;
-        const moisAdd = parseInt(params.mois) || 1;
-        const tarif = getTarif(s.service);
-        const dateAbo = today();
-        const finObj = new Date(dateAbo); finObj.setMonth(finObj.getMonth() + moisAdd);
-        const dateFin = finObj.toISOString().slice(0,10);
-        const netFinal = params.net !== undefined ? parseFloat(params.net) : tarif * moisAdd;
-        const em = emails.find(e => e.id === s.emailId);
-        await updateDoc(doc(db, "subscribers", params.id), { dateFin, dateAbonnement: dateAbo, mois: moisAdd, net: netFinal, prix: netFinal, remise: 0, statut: "Actif", expiredAuto: false });
-        await addDoc(collection(db, "transactions"), { abonneId: params.id, nom: s.nom, service: s.service, email: em?.adresse||"", montant: netFinal, datePaiement: dateAbo, type: "renouvellement" });
-        await addLog(`[IA] A renouvele "${s.nom}" (${moisAdd} mois) jusqu'au ${fmtDate(dateFin)}`);
-        showToast(`✅ ${s.nom} renouvelé !`);
-        return;
-      }
-      case "aiAddSub": {
-        const { nom, emailId, mois, remise = 0, statut = "Actif" } = params;
-        const em = emails.find(e => e.id === emailId);
-        const svc = services.find(s => s.id === em?.serviceId);
-        const serviceNom = svc?.nom || "";
-        const tarif = getTarif(serviceNom);
-        const dateAbo = today();
-        const finObj = new Date(dateAbo); finObj.setMonth(finObj.getMonth() + parseInt(mois));
-        const dateFin = finObj.toISOString().slice(0,10);
-        const netFinal = Math.max(0, tarif * parseInt(mois) - parseFloat(remise||0));
-        const subData = { emailId, service: serviceNom, nom: String(nom).trim(), mois: parseInt(mois), prix: tarif * parseInt(mois), remise: parseFloat(remise||0), net: netFinal, dateAbonnement: dateAbo, dateFin, statut };
-        const docRef = await addDoc(collection(db, "subscribers"), subData);
-        if (statut !== "En attente") await addDoc(collection(db, "transactions"), { abonneId: docRef.id, nom: subData.nom, service: serviceNom, email: em?.adresse||"", montant: netFinal, datePaiement: dateAbo, type: "inscription" });
-        await addLog(`[IA] A ajoute l'abonne "${nom}" [${statut}]`);
-        showToast(`✅ ${nom} ajouté !`);
-        return;
-      }
-      case "aiMoveSub": {
-        const s = subscribers.find(x => x.id === params.subId);
-        const targetEmail = emails.find(e => e.id === params.targetEmailId);
-        const targetSvc = services.find(sv => sv.id === targetEmail?.serviceId);
-        await updateDoc(doc(db, "subscribers", params.subId), { emailId: params.targetEmailId, service: targetSvc?.nom || s?.service || "" });
-        for (const tx of transactions.filter(t => t.abonneId === params.subId)) await updateDoc(doc(db, "transactions", tx.id), { email: targetEmail?.adresse||"" });
-        await addLog(`[IA] A deplace "${s?.nom}" vers "${targetEmail?.adresse}"`);
-        showToast(`✅ ${s?.nom} déplacé !`);
-        return;
-      }
-      case "aiEditSub": {
-        const s = subscribers.find(x => x.id === params.id); if (!s) return;
-        const moisNum = parseInt(params.mois) || s.mois;
-        const tarif = getTarif(s.service);
-        const prixFinal = params.prix !== undefined ? parseFloat(params.prix) : tarif * moisNum;
-        const remiseFCFA = params.remise !== undefined ? parseFloat(params.remise) : (s.remise||0);
-        const netFinal = Math.max(0, prixFinal - remiseFCFA);
-        const dateAbo = today();
-        const finObj = new Date(dateAbo); finObj.setMonth(finObj.getMonth() + moisNum);
-        const dateFin = finObj.toISOString().slice(0,10);
-        await updateDoc(doc(db, "subscribers", params.id), { mois: moisNum, prix: prixFinal, remise: remiseFCFA, net: netFinal, dateFin, dateAbonnement: dateAbo });
-        const txEx = transactions.filter(t => t.abonneId === params.id).sort((a,b) => (b.datePaiement||"").localeCompare(a.datePaiement||""))[0];
-        if (txEx) await updateDoc(doc(db, "transactions", txEx.id), { montant: netFinal });
-        await addLog(`[IA] A modifie le profil de "${s.nom}"`);
-        showToast(`✅ Profil de ${s.nom} modifié !`);
-        return;
-      }
-      case "aiCreateService":
-        await addDoc(collection(db, "services"), { nom: params.nom, prixMois: parseFloat(params.prixMois)||0, createdBy: "[IA]", createdAt: now() });
-        await addLog(`[IA] A cree le service "${params.nom}" (${params.prixMois} FCFA/mois)`);
-        showToast(`Service "${params.nom}" créé !`);
-        return;
-      case "aiEditService":
-        await updateDoc(doc(db, "services", params.id), { ...(params.nom && { nom: params.nom }), ...(params.prixMois !== undefined && { prixMois: parseFloat(params.prixMois)||0 }) });
-        await addLog(`[IA] A modifie le service (id:${params.id})`);
-        showToast("Service modifié !");
-        return;
-      case "deleteService": return deleteService(params.id);
-      case "aiCreateEmail":
-        await addDoc(collection(db, "emails"), { serviceId: params.serviceId, adresse: params.adresse, createdBy: "[IA]", createdAt: now() });
-        await addLog(`[IA] A cree l'email "${params.adresse}"`);
-        showToast("Email créé !");
-        return;
-      case "aiEditEmail":
-        await updateDoc(doc(db, "emails", params.id), { adresse: params.adresse });
-        await addLog(`[IA] A modifie l'email vers "${params.adresse}"`);
-        showToast("Email modifié !");
-        return;
-      case "deleteEmail": return deleteEmail(params.id);
-      case "aiAddDepense":
-        await addDoc(collection(db, "depenses"), { date: params.date, montant: +params.montant, service: params.service, motif: params.motif||"", admin: "[IA]" });
-        await addLog(`[IA] A enregistre une depense de ${params.montant} FCFA`);
-        showToast("Dépense enregistrée !");
-        return;
-      case "aiEditDepense":
-        await updateDoc(doc(db, "depenses", params.id), { ...(params.date && { date: params.date }), ...(params.montant !== undefined && { montant: parseFloat(params.montant)||0 }), ...(params.service && { service: params.service }), ...(params.motif !== undefined && { motif: params.motif }) });
-        await addLog(`[IA] A modifie une depense (id:${params.id})`);
-        showToast("Dépense modifiée !");
-        return;
-      case "deleteDepense": return deleteDepense(params.id, params.service);
-      case "deleteTransaction": return deleteTransaction(params.id, params.nom);
-      case "deleteHistoryItem": return deleteHistoryItem(params.id);
-      case "clearHistory": return clearHistory();
-      case "clearLogs": return clearLogs();
-      default: showToast("Action inconnue", "error");
-    }
-  };
-
-  const sendAiMessage = async (inputOverride) => {
-    const text = (inputOverride !== undefined ? inputOverride : aiInput).trim();
-    if (!text || aiLoading) return;
-    if (inputOverride === undefined) setAiInput("");
-
-    if (aiPendingAction) {
-      const lower = text.toLowerCase();
-      setAiMessages(prev => [...prev, { role: "user", content: text }]);
-      if (lower === "oui" || lower.startsWith("oui") || lower === "o") {
-        setAiLoading(true);
-        try {
-          await aiExecute(aiPendingAction);
-          setAiMessages(prev => [...prev, { role: "assistant", content: "✅ C'est fait ! Action exécutée avec succès." }]);
-        } catch (e) {
-          setAiMessages(prev => [...prev, { role: "assistant", content: `❌ Erreur : ${e.message}` }]);
-        }
-        setAiPendingAction(null);
-        setAiLoading(false);
-        return;
-      } else if (lower === "non" || lower.startsWith("non") || lower === "n") {
-        setAiMessages(prev => [...prev, { role: "assistant", content: "Ok, action annulée. Comment puis-je t'aider autrement ?" }]);
-        setAiPendingAction(null);
-        return;
-      }
-      setAiPendingAction(null);
-    }
-
-    const updated = [...aiMessages, { role: "user", content: text }];
-    setAiMessages(updated);
-    setAiLoading(true);
+  // ─── ARCHIVAGE MENSUEL ──────────────────────────────────────────────────────
+  const archiveCurrentMonth = async () => {
     try {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${GROQ_KEY}` },
-        body: JSON.stringify({
-          model: GROQ_MODEL,
-          messages: [{ role: "system", content: buildAiPrompt() }, ...updated.slice(-12)],
-          temperature: 0.3,
-          max_tokens: 700,
-        })
+      const moisFr = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
+      const now = new Date();
+      const moisLabel = moisFr[now.getMonth()] + " " + now.getFullYear();
+
+      const stats = {
+        abonnes: subscribers.length,
+        actifs: subscribers.filter(s => s.statut === "Actif").length,
+        inactifs: subscribers.filter(s => s.statut === "Inactif").length,
+        enAttente: subscribers.filter(s => s.statut === "En attente").length,
+        expirants: subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) <= 7 && daysUntil(s.dateFin) >= 0).length,
+      };
+
+      const debutMois = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-01`;
+      const finMois = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${new Date(now.getFullYear(), now.getMonth()+1, 0).getDate()}`;
+      const txMois = transactions.filter(t => t.datePaiement && t.datePaiement >= debutMois && t.datePaiement <= finMois);
+      const depMois = depenses.filter(d => d.date && d.date >= debutMois && d.date <= finMois);
+      const revenus = txMois.reduce((s,t) => s + (t.montant || 0), 0);
+      const depensesTotal = depMois.reduce((s,d) => s + d.montant, 0);
+      const renouvellements = txMois.filter(t => t.type === "renouvellement").length;
+      const nouveaux = subscribers.filter(s => s.dateAbonnement && s.dateAbonnement >= debutMois && s.dateAbonnement <= finMois).length;
+      const abandons = subscribers.filter(s => s.statut === "Inactif").length;
+
+      await addDoc(collection(db, "history"), {
+        mois: moisLabel,
+        abonnes: stats.abonnes,
+        actifs: stats.actifs,
+        inactifs: stats.inactifs,
+        enAttente: stats.enAttente,
+        expirants: stats.expirants,
+        nouveaux,
+        expires: 0,
+        renouvellements,
+        depenses: depensesTotal,
+        revenus,
+        abandons,
       });
-      const data = await res.json();
-      const raw = data.choices?.[0]?.message?.content || "Je n'ai pas pu répondre.";
-      const actionMatch = raw.match(/ACTION:\s*(\{[\s\S]*?\})\s*$/m);
-      if (actionMatch) {
-        try {
-          const actionData = JSON.parse(actionMatch[1]);
-          setAiPendingAction(actionData);
-          const displayText = raw.replace(/ACTION:\s*\{[\s\S]*?\}\s*$/m, "").trim();
-          setAiMessages(prev => [...prev, { role: "assistant", content: displayText || "Prêt. Confirmer ? (oui/non)" }]);
-        } catch {
-          setAiMessages(prev => [...prev, { role: "assistant", content: raw }]);
-        }
-      } else {
-        setAiMessages(prev => [...prev, { role: "assistant", content: raw }]);
-      }
-    } catch {
-      setAiMessages(prev => [...prev, { role: "assistant", content: "❌ Connexion IA indisponible. Vérifie ta connexion." }]);
+
+      await addLog(`A archivé le mois ${moisLabel}`);
+      showToast(`✅ Mois ${moisLabel} archivé !`);
+    } catch (e) {
+      showToast("Erreur lors de l'archivage", "error");
+      console.error(e);
     }
-    setAiLoading(false);
   };
 
-  const resetAllData = async () => {
+  // ─── SUPPRESSION D'UNE TRANSACTION ─────────────────────────────────────────
+  const deleteTransaction = async (id) => {
     try {
-      for (const x of subscribers) await deleteDoc(doc(db, "subscribers", x.id));
-      for (const x of transactions) await deleteDoc(doc(db, "transactions", x.id));
-      for (const x of depenses) await deleteDoc(doc(db, "depenses", x.id));
-      for (const x of services) await deleteDoc(doc(db, "services", x.id));
-      for (const x of emails) await deleteDoc(doc(db, "emails", x.id));
-      for (const x of history) await deleteDoc(doc(db, "history", x.id));
-      for (const x of logs) await deleteDoc(doc(db, "logs", x.id));
-      setShowReset(false);
-      showToast("Données réinitialisées !");
-    } catch (e) { showToast("Erreur lors de la réinitialisation", "error"); }
+      await deleteDoc(doc(db, "transactions", id));
+      await addLog(`A supprimé une transaction (id: ${id})`);
+      showToast("Paiement supprimé", "error");
+    } catch (e) {
+      showToast("Erreur lors de la suppression", "error");
+      console.error(e);
+    }
   };
 
   // ── Derived ──────────────────────────────────────────────────────────────────
@@ -951,9 +777,14 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
   const enAttente = subscribers.filter(s => s.statut === "En attente");
   const expiringSoon = subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) <= 7 && daysUntil(s.dateFin) >= 0);
 
-  const rappelsJ0 = subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) === 0);
-  const rappelsJ3 = subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) >= 1 && daysUntil(s.dateFin) <= 3);
-  const rappelsJ7 = subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) >= 4 && daysUntil(s.dateFin) <= 7);
+  const sortByMissedRenewals = (arr) => [...arr].sort((a, b) =>
+    (b.renewalMissedCount || 0) - (a.renewalMissedCount || 0) ||
+    (a.dateFin || "").localeCompare(b.dateFin || "")
+  );
+
+  const rappelsJ0 = sortByMissedRenewals(subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) === 0));
+  const rappelsJ3 = sortByMissedRenewals(subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) >= 1 && daysUntil(s.dateFin) <= 3));
+  const rappelsJ7 = sortByMissedRenewals(subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) >= 4 && daysUntil(s.dateFin) <= 7));
   const rappelsUrgents = subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) >= 0 && daysUntil(s.dateFin) <= 3);
   const rappelsActifs = subscribers.filter(s => s.statut === "Actif" && daysUntil(s.dateFin) >= 0 && daysUntil(s.dateFin) <= 7);
   const nonRenouveles = subscribers.filter(s => s.statut === "Inactif" && s.dateFin && daysUntil(s.dateFin) < -3 && daysUntil(s.dateFin) >= -30);
@@ -1118,106 +949,77 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
       <div style={{ ...S.main, flex: 1, paddingBottom: 80 }}>
 
         {/* ACCUEIL */}
-        {page === "accueil" && (() => {
-          const hasData = services.length > 0 || subscribers.length > 0 || transactions.length > 0 || depenses.length > 0;
-
-          if (!hasData) {
-            return (
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "60px 20px", textAlign: "center" }}>
-                <TechFusionLogo size={72} />
-                <h1 style={{ fontSize: 22, fontWeight: 800, color: "#dde3f0", marginTop: 24, marginBottom: 10, letterSpacing: "-0.5px" }}>TechFusion</h1>
-                <p style={{ color: "#3d5070", fontSize: 13, lineHeight: 1.8, marginBottom: 32 }}>
-                  Aucune donnée disponible.<br />
-                  Commencez par créer un service.
-                </p>
-                <button style={S.btn()} onClick={() => setPage("dashboard")}>+ Créer un service</button>
+        {page === "accueil" && (
+          <div>
+            <div style={{ marginBottom: 20 }}>
+              <h1 style={{ fontSize: 22, fontWeight: 800, color: "#dde3f0", letterSpacing: "-0.5px" }}>Tableau de bord</h1>
+              <p style={{ color: "#3d5070", fontSize: 12, marginTop: 3 }}>Bienvenue, Admin {currentAdmin.name}</p>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ ...S.card, borderColor: "#1e3a5f" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+                  <div style={{ fontSize: 11, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>👥 Abonnés</div>
+                  <div style={{ width: 36, height: 36, borderRadius: 10, background: "rgba(37,99,235,.15)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>👥</div>
+                </div>
+                <div style={{ fontSize: 38, fontWeight: 900, color: "#dde3f0", lineHeight: 1, marginBottom: 10 }}>{subscribers.length}</div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ background: "rgba(16,185,129,.1)", color: "#10b981", border: "1px solid rgba(16,185,129,.25)", borderRadius: 20, padding: "3px 11px", fontSize: 12, fontWeight: 700 }}>✅ {subscribers.filter(s => s.statut === "Actif").length} actifs</span>
+                  {subscribers.filter(s => s.statut === "Inactif").length > 0 && <span style={{ background: "rgba(239,68,68,.1)", color: "#ef4444", border: "1px solid rgba(239,68,68,.25)", borderRadius: 20, padding: "3px 11px", fontSize: 12, fontWeight: 700 }}>🚫 {subscribers.filter(s => s.statut === "Inactif").length} inactifs</span>}
+                  {enAttente.length > 0 && <span style={{ background: "rgba(245,158,11,.1)", color: "#f59e0b", border: "1px solid rgba(245,158,11,.25)", borderRadius: 20, padding: "3px 11px", fontSize: 12, fontWeight: 700 }}>⏳ {enAttente.length} en attente</span>}
+                </div>
               </div>
-            );
-          }
 
-          return (
-            <div>
-              <div style={{ marginBottom: 20 }}>
-                <h1 style={{ fontSize: 22, fontWeight: 800, color: "#dde3f0", letterSpacing: "-0.5px" }}>Tableau de bord</h1>
-                <p style={{ color: "#3d5070", fontSize: 12, marginTop: 3 }}>Bienvenue, Admin {currentAdmin.name}</p>
+              <div style={{ ...S.card, borderColor: "#3f1a1a" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+                  <div style={{ fontSize: 11, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>📤 Dépenses totales</div>
+                  <div style={{ width: 36, height: 36, borderRadius: 10, background: "rgba(239,68,68,.12)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>📤</div>
+                </div>
+                <div style={{ fontSize: 32, fontWeight: 900, color: "#ef4444", lineHeight: 1, marginBottom: 6 }}>{totalDep.toLocaleString()}</div>
+                <div style={{ fontSize: 13, color: "#64748b", marginBottom: 10 }}>FCFA</div>
+                <div style={{ fontSize: 12, color: "#475569" }}>{depenses.length} opération{depenses.length > 1 ? "s" : ""}</div>
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
 
-                {/* Abonnés — seulement si des abonnés existent */}
-                {subscribers.length > 0 && (
-                  <div style={{ ...S.card, borderColor: "#1e3a5f" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-                      <div style={{ fontSize: 11, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>👥 Abonnés</div>
-                      <div style={{ width: 36, height: 36, borderRadius: 10, background: "rgba(37,99,235,.15)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>👥</div>
-                    </div>
-                    <div style={{ fontSize: 38, fontWeight: 900, color: "#dde3f0", lineHeight: 1, marginBottom: 10 }}>{subscribers.length}</div>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      {subscribers.filter(s => s.statut === "Actif").length > 0 && <span style={{ background: "rgba(16,185,129,.1)", color: "#10b981", border: "1px solid rgba(16,185,129,.25)", borderRadius: 20, padding: "3px 11px", fontSize: 12, fontWeight: 700 }}>✅ {subscribers.filter(s => s.statut === "Actif").length} actifs</span>}
-                      {subscribers.filter(s => s.statut === "Inactif").length > 0 && <span style={{ background: "rgba(239,68,68,.1)", color: "#ef4444", border: "1px solid rgba(239,68,68,.25)", borderRadius: 20, padding: "3px 11px", fontSize: 12, fontWeight: 700 }}>🚫 {subscribers.filter(s => s.statut === "Inactif").length} inactifs</span>}
-                      {enAttente.length > 0 && <span style={{ background: "rgba(245,158,11,.1)", color: "#f59e0b", border: "1px solid rgba(245,158,11,.25)", borderRadius: 20, padding: "3px 11px", fontSize: 12, fontWeight: 700 }}>⏳ {enAttente.length} en attente</span>}
-                    </div>
-                  </div>
-                )}
-
-                {/* Dépenses — seulement si des dépenses existent */}
-                {depenses.length > 0 && (
-                  <div style={{ ...S.card, borderColor: "#3f1a1a" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-                      <div style={{ fontSize: 11, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>📤 Dépenses totales</div>
-                      <div style={{ width: 36, height: 36, borderRadius: 10, background: "rgba(239,68,68,.12)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>📤</div>
-                    </div>
-                    <div style={{ fontSize: 32, fontWeight: 900, color: "#ef4444", lineHeight: 1, marginBottom: 6 }}>{totalDep.toLocaleString()}</div>
-                    <div style={{ fontSize: 13, color: "#64748b", marginBottom: 10 }}>FCFA</div>
-                    <div style={{ fontSize: 12, color: "#475569" }}>{depenses.length} opération{depenses.length > 1 ? "s" : ""}</div>
-                  </div>
-                )}
-
-                {/* Capital net — seulement si transactions ou dépenses */}
-                {(transactions.length > 0 || depenses.length > 0) && (
-                  <div style={{ ...S.card, borderColor: capital >= 0 ? "rgba(16,185,129,.3)" : "rgba(239,68,68,.3)", background: capital >= 0 ? "linear-gradient(145deg,#0a1a12,#0d2018)" : "linear-gradient(145deg,#1a0a0a,#200d0d)" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-                      <div style={{ fontSize: 11, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>💎 Capital net</div>
-                      <div style={{ width: 36, height: 36, borderRadius: 10, background: capital >= 0 ? "rgba(16,185,129,.15)" : "rgba(239,68,68,.12)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>💎</div>
-                    </div>
-                    <div style={{ fontSize: 32, fontWeight: 900, color: capital >= 0 ? "#10b981" : "#ef4444", lineHeight: 1, marginBottom: 6 }}>{capital >= 0 ? "+" : ""}{capital.toLocaleString()}</div>
-                    <div style={{ fontSize: 13, color: "#64748b", marginBottom: 10 }}>FCFA</div>
-                    <div style={{ display: "flex", gap: 8 }}>
-                      {transactions.length > 0 && <span style={{ fontSize: 12, color: "#10b981" }}>↑ Revenus : {totalRev.toLocaleString()} F</span>}
-                      {transactions.length > 0 && depenses.length > 0 && <span style={{ fontSize: 12, color: "#64748b" }}>·</span>}
-                      {depenses.length > 0 && <span style={{ fontSize: 12, color: "#ef4444" }}>↓ {totalDep.toLocaleString()} F</span>}
-                    </div>
-                  </div>
-                )}
-
-                {/* Seuls des services existent — pas encore d'abonnés ni de transactions */}
-                {services.length > 0 && subscribers.length === 0 && transactions.length === 0 && depenses.length === 0 && (
-                  <div style={{ ...S.card, textAlign: "center", padding: "32px 20px" }}>
-                    <div style={{ fontSize: 30, marginBottom: 10 }}>✅</div>
-                    <div style={{ fontSize: 14, fontWeight: 700, color: "#dde3f0", marginBottom: 6 }}>
-                      {services.length} service{services.length > 1 ? "s" : ""} configuré{services.length > 1 ? "s" : ""}
-                    </div>
-                    <div style={{ fontSize: 12, color: "#3d5070", marginBottom: 16 }}>Ajoutez des abonnés depuis le Menu</div>
-                    <button style={S.btn()} onClick={() => setPage("dashboard")}>→ Aller au Menu</button>
-                  </div>
-                )}
-
+              <div style={{ ...S.card, borderColor: capital >= 0 ? "rgba(16,185,129,.3)" : "rgba(239,68,68,.3)", background: capital >= 0 ? "linear-gradient(145deg,#0a1a12,#0d2018)" : "linear-gradient(145deg,#1a0a0a,#200d0d)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+                  <div style={{ fontSize: 11, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>💎 Capital net</div>
+                  <div style={{ width: 36, height: 36, borderRadius: 10, background: capital >= 0 ? "rgba(16,185,129,.15)" : "rgba(239,68,68,.12)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18 }}>💎</div>
+                </div>
+                <div style={{ fontSize: 32, fontWeight: 900, color: capital >= 0 ? "#10b981" : "#ef4444", lineHeight: 1, marginBottom: 6 }}>{capital >= 0 ? "+" : ""}{capital.toLocaleString()}</div>
+                <div style={{ fontSize: 13, color: "#64748b", marginBottom: 10 }}>FCFA</div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <span style={{ fontSize: 12, color: "#10b981" }}>↑ Revenus : {totalRev.toLocaleString()} F</span>
+                  <span style={{ fontSize: 12, color: "#64748b" }}>·</span>
+                  <span style={{ fontSize: 12, color: "#ef4444" }}>↓ {totalDep.toLocaleString()} F</span>
+                </div>
               </div>
             </div>
-          );
-        })()}
+          </div>
+        )}
 
         {/* RECHERCHE */}
         {page === "recherche" && (() => {
           const hasFilter = rechercheDebut || rechercheFin || rechercheQuery.trim() || rechercheStatut !== "Tous";
+
+          // Tri des transactions par date croissante
           const txPeriode = (() => {
             if (!rechercheDebut && !rechercheFin) return [];
-            return transactions.filter(t => {
-              const d = t.datePaiement || "";
-              if (rechercheDebut && d < rechercheDebut) return false;
-              if (rechercheFin && d > rechercheFin) return false;
-              return true;
-            });
+            return transactions
+              .filter(t => {
+                const d = t.datePaiement || "";
+                if (rechercheDebut && d < rechercheDebut) return false;
+                if (rechercheFin && d > rechercheFin) return false;
+                return true;
+              })
+              .sort((a, b) => (a.datePaiement || "").localeCompare(b.datePaiement || ""));
           })();
+
+          // Tri des dépenses par date croissante
+          const depPeriode = (rechercheDebut && rechercheFin)
+            ? depenses
+                .filter(d => d.date && d.date >= rechercheDebut && d.date <= rechercheFin)
+                .sort((a, b) => (a.date || "").localeCompare(b.date || ""))
+            : [];
+
           const resultats = (() => {
             if (!hasFilter) return [];
             return subscribers.filter(s => {
@@ -1232,8 +1034,19 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
               return true;
             });
           })();
+
           const abonnesUniqPeriode = rechercheDebut || rechercheFin ? [...new Set(txPeriode.map(t => t.abonneId))].length : null;
           const argentPeriode = txPeriode.reduce((s, t) => s + (t.montant || 0), 0);
+          const totalDepPeriode = depPeriode.reduce((s, d) => s + d.montant, 0);
+          const beneficeNet = argentPeriode - totalDepPeriode;
+
+          const finPeriode = rechercheFin || today();
+          const abonnesActifsPeriode = subscribers.filter(s =>
+            s.statut === "Actif" &&
+            s.dateAbonnement <= finPeriode &&
+            s.dateFin >= finPeriode
+          ).length;
+
           const setQuickMonth = (monthOffset) => {
             const d = new Date(); d.setMonth(d.getMonth() + monthOffset);
             const y = d.getFullYear(), m = d.getMonth();
@@ -1241,6 +1054,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
             setRechercheFin(`${y}-${String(m+1).padStart(2,"0")}-${new Date(y, m+1, 0).getDate()}`);
             setRechercheQuery(""); setRechercheStatut("Tous");
           };
+
           return (
             <div>
               <div style={{ marginBottom: 18 }}>
@@ -1280,7 +1094,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                   {(rechercheDebut || rechercheFin) && (
                     <div style={{ ...S.card, marginBottom: 12, background: "linear-gradient(145deg,#0a0f1e,#0d1428)", borderColor: "rgba(96,165,250,.25)" }}>
                       <div style={{ fontSize: 10, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 10 }}>💰 Bilan de la période</div>
-                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 10 }}>
                         <div style={{ background: "#090e1c", borderRadius: 9, padding: "10px 13px", borderLeft: "2px solid #60a5fa" }}>
                           <div style={{ fontSize: 9, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>Paiements reçus</div>
                           <div style={{ fontSize: 20, fontWeight: 800, color: "#60a5fa", marginTop: 4 }}>{abonnesUniqPeriode ?? 0}</div>
@@ -1291,29 +1105,70 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                           <div style={{ fontSize: 20, fontWeight: 800, color: "#10b981", marginTop: 4 }}>{argentPeriode.toLocaleString()}</div>
                           <div style={{ fontSize: 10, color: "#3d5070", marginTop: 2 }}>FCFA</div>
                         </div>
-                      </div>
-                      {txPeriode.length > 0 && (
-                        <div style={{ marginTop: 12, borderTop: "1px solid #141d2e", paddingTop: 10 }}>
-                          <div style={{ fontSize: 10, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 7 }}>Détail transactions</div>
-                          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-                            {txPeriode.map(t => (
-                              <div key={t.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 10px", background: "#090e1c", borderRadius: 8, border: "1px solid #141d2e" }}>
-                                <div>
-                                  <span style={{ fontWeight: 700, fontSize: 12, color: "#dde3f0" }}>{t.nom}</span>
-                                  <span style={{ fontSize: 10, color: "#3d5070", marginLeft: 7 }}>{t.service} · {t.email}</span>
-                                </div>
-                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                                  <span style={{ fontSize: 10, color: t.type === "renouvellement" ? "#7c3aed" : "#10b981", fontWeight: 700, background: t.type === "renouvellement" ? "rgba(124,58,237,.12)" : "rgba(16,185,129,.12)", borderRadius: 20, padding: "2px 8px" }}>{t.type}</span>
-                                  <span style={{ fontSize: 12, color: "#10b981", fontWeight: 700 }}>{(t.montant || 0).toLocaleString()} F</span>
-                                  <span style={{ fontSize: 10, color: "#3d5070" }}>{fmtDate(t.datePaiement)}</span>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
+                        <div style={{ background: "#090e1c", borderRadius: 9, padding: "10px 13px", borderLeft: "2px solid #ef4444" }}>
+                          <div style={{ fontSize: 9, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>Dépenses</div>
+                          <div style={{ fontSize: 20, fontWeight: 800, color: "#ef4444", marginTop: 4 }}>{totalDepPeriode.toLocaleString()}</div>
+                          <div style={{ fontSize: 10, color: "#3d5070", marginTop: 2 }}>{depPeriode.length} dépense{depPeriode.length > 1 ? "s" : ""}</div>
                         </div>
-                      )}
+                        <div style={{ background: "#090e1c", borderRadius: 9, padding: "10px 13px", borderLeft: `2px solid ${beneficeNet >= 0 ? "#10b981" : "#ef4444"}` }}>
+                          <div style={{ fontSize: 9, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>Bénéfice net</div>
+                          <div style={{ fontSize: 20, fontWeight: 800, color: beneficeNet >= 0 ? "#10b981" : "#ef4444", marginTop: 4 }}>
+                            {beneficeNet >= 0 ? "+" : ""}{beneficeNet.toLocaleString()}
+                          </div>
+                          <div style={{ fontSize: 10, color: "#3d5070", marginTop: 2 }}>FCFA</div>
+                        </div>
+                        <div style={{ background: "#090e1c", borderRadius: 9, padding: "10px 13px", borderLeft: "2px solid #8b5cf6" }}>
+                          <div style={{ fontSize: 9, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1 }}>Abonnés actifs</div>
+                          <div style={{ fontSize: 20, fontWeight: 800, color: "#8b5cf6", marginTop: 4 }}>{abonnesActifsPeriode}</div>
+                          <div style={{ fontSize: 10, color: "#3d5070", marginTop: 2 }}>à la fin de la période</div>
+                        </div>
+                      </div>
                     </div>
                   )}
+
+                  {/* Détail des transactions */}
+                  {txPeriode.length > 0 && (
+                    <div style={{ ...S.card, marginBottom: 12, borderColor: "rgba(96,165,250,.25)" }}>
+                      <div style={{ fontSize: 10, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 7 }}>📝 Détail des transactions</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                        {txPeriode.map(t => (
+                          <div key={t.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 10px", background: "#090e1c", borderRadius: 8, border: "1px solid #141d2e" }}>
+                            <div>
+                              <span style={{ fontWeight: 700, fontSize: 12, color: "#dde3f0" }}>{t.nom}</span>
+                              <span style={{ fontSize: 10, color: "#3d5070", marginLeft: 7 }}>{t.service} · {t.email}</span>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <span style={{ fontSize: 10, color: t.type === "renouvellement" ? "#7c3aed" : "#10b981", fontWeight: 700, background: t.type === "renouvellement" ? "rgba(124,58,237,.12)" : "rgba(16,185,129,.12)", borderRadius: 20, padding: "2px 8px" }}>{t.type}</span>
+                              <span style={{ fontSize: 12, color: "#10b981", fontWeight: 700 }}>{(t.montant || 0).toLocaleString()} F</span>
+                              <span style={{ fontSize: 10, color: "#3d5070" }}>{fmtDate(t.datePaiement)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Détail des dépenses */}
+                  {depPeriode.length > 0 && (
+                    <div style={{ ...S.card, marginBottom: 12, borderColor: "rgba(239,68,68,.25)" }}>
+                      <div style={{ fontSize: 10, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 7 }}>📤 Détail des dépenses</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                        {depPeriode.map(d => (
+                          <div key={d.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 10px", background: "#090e1c", borderRadius: 8, border: "1px solid #141d2e" }}>
+                            <div>
+                              <span style={{ fontWeight: 700, fontSize: 12, color: "#dde3f0" }}>{d.service}</span>
+                              <span style={{ fontSize: 10, color: "#3d5070", marginLeft: 7 }}>{d.motif} · {fmtDate(d.date)}</span>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <span style={{ fontSize: 12, color: "#ef4444", fontWeight: 700 }}>{d.montant.toLocaleString()} F</span>
+                              <span style={{ fontSize: 10, color: "#3d5070" }}>par {d.admin}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {resultats.length > 0 ? (
                     <div style={{ ...S.card, background: "linear-gradient(145deg,#0a1a12,#0d2018)", borderColor: "rgba(16,185,129,.25)" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 14 }}>
@@ -1398,7 +1253,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                 {openEmail ? (
                   <>
                     <button style={S.ghost} onClick={() => setOpenEmail(null)}>← Retour</button>
-                    <button style={S.btn()} onClick={() => setShowAddSub(true)}>+ Ajouter profil</button>
+                    <button style={S.btn()} onClick={() => { setNewSub({ nom: "", mois: "", prix: "", remise: "", statut: "Actif", dateDebut: today(), dateFin: "" }); setShowAddSub(true); }}>+ Ajouter profil</button>
                   </>
                 ) : openService ? (
                   <>
@@ -1424,13 +1279,9 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                       <div style={{ fontSize: 24, marginBottom: 10 }}>{icon}</div>
                       <div style={{ fontWeight: 700, fontSize: 14, color: "#dde3f0", marginBottom: 4 }}>{svc.nom}</div>
                       <div style={{ fontSize: 11, color: "#3d5070", marginBottom: 4 }}>{svcEmails.length} email{svcEmails.length > 1 ? "s" : ""}</div>
-                      {svc.prixMois > 0 && <div style={{ fontSize: 11, color: "#10b981", fontWeight: 700, marginBottom: 4 }}>{svc.prixMois.toLocaleString()} FCFA/mois</div>}
                       {pending > 0 && <div style={{ fontSize: 10, color: "#f59e0b", fontWeight: 700, marginBottom: 4 }}>⏳ {pending} en attente</div>}
                       <div style={{ fontSize: 10, color: "#2a3a52", marginTop: 6 }}>par {svc.createdBy}</div>
-                      <div style={{ position: "absolute", top: 8, right: 8, display: "flex", gap: 4 }}>
-                        <button onClick={e => { e.stopPropagation(); setEditServiceData({ id: svc.id, nom: svc.nom, prixMois: svc.prixMois?.toString() || "" }); setShowEditService(true); }} style={{ background: "rgba(96,165,250,.1)", border: "1px solid rgba(96,165,250,.2)", borderRadius: 6, cursor: "pointer", color: "#60a5fa", fontSize: 12, padding: "3px 6px" }}>✏️</button>
-                        <button onClick={e => { e.stopPropagation(); deleteService(svc.id); }} style={{ background: "none", border: "none", cursor: "pointer", color: "#3d5070", fontSize: 14, padding: "3px 6px" }}>🗑️</button>
-                      </div>
+                      <button onClick={e => { e.stopPropagation(); requestDelete(`Le service "${svc.nom}" ainsi que tous ses emails et abonnés liés seront supprimés définitivement. Cette action est irréversible.`, () => deleteService(svc.id), "Supprimer ce service ?"); }} style={{ position: "absolute", top: 10, right: 10, background: "none", border: "none", cursor: "pointer", color: "#3d5070", fontSize: 14 }}>🗑️</button>
                     </div>
                   );
                 })}
@@ -1444,6 +1295,14 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
             {/* Niveau 2 — Emails */}
             {openService && !openEmail && (
               <div>
+                <div style={{ marginBottom: 14 }}>
+                  <input
+                    style={S.input}
+                    placeholder="🔍 Rechercher un email ou un abonné..."
+                    value={emailSearch}
+                    onChange={e => setEmailSearch(e.target.value)}
+                  />
+                </div>
                 {serviceEmails.length === 0 ? (
                   <div style={{ ...S.card, textAlign: "center", padding: 50, color: "#3d5070" }}>
                     <div style={{ fontSize: 32, marginBottom: 10 }}>📭</div>
@@ -1451,28 +1310,43 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                     <button style={{ ...S.btn(), marginTop: 16 }} onClick={() => setShowNewEmail(true)}>+ Ajouter le premier email</button>
                   </div>
                 ) : (
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px,1fr))", gap: 12 }}>
-                    {serviceEmails.map(em => {
-                      const emSubs = subscribers.filter(s => s.emailId === em.id);
-                      const pending = emSubs.filter(s => s.statut === "En attente").length;
-                      return (
-                        <div key={em.id} style={{ ...S.card, cursor: "pointer", transition: "all .2s", position: "relative" }} onClick={() => setOpenEmail(em.id)}>
-                          <div style={{ fontSize: 22, marginBottom: 8 }}>📧</div>
-                          <div style={{ fontWeight: 700, fontSize: 13, color: "#dde3f0", marginBottom: 4, wordBreak: "break-all" }}>{em.adresse}</div>
-                          <div style={{ fontSize: 11, color: "#3d5070", marginBottom: 4 }}>{emSubs.length} profil{emSubs.length > 1 ? "s" : ""}</div>
-                          {pending > 0 && <div style={{ fontSize: 10, color: "#f59e0b", fontWeight: 700 }}>⏳ {pending} en attente</div>}
-                          <div style={{ position: "absolute", top: 8, right: 8, display: "flex", gap: 4 }}>
-                            <button onClick={e => { e.stopPropagation(); setEditEmailData({ id: em.id, adresse: em.adresse }); setShowEditEmail(true); }} style={{ background: "rgba(96,165,250,.1)", border: "1px solid rgba(96,165,250,.2)", borderRadius: 6, cursor: "pointer", color: "#60a5fa", fontSize: 12, padding: "3px 6px" }}>✏️</button>
-                            <button onClick={e => { e.stopPropagation(); deleteEmail(em.id); }} style={{ background: "none", border: "none", cursor: "pointer", color: "#3d5070", fontSize: 14, padding: "3px 6px" }}>🗑️</button>
-                          </div>
+                  (() => {
+                    const emailsWithSubs = serviceEmails.map(em => {
+                      const subs = subscribers.filter(s => s.emailId === em.id);
+                      return { ...em, subs };
+                    });
+                    let filtered = emailsWithSubs;
+                    if (emailSearch.trim() !== "") {
+                      const q = normalize(emailSearch);
+                      filtered = filtered.filter(em => {
+                        const adresseMatch = normalize(em.adresse).includes(q);
+                        const subMatch = em.subs.some(s => normalize(s.nom).includes(q));
+                        return adresseMatch || subMatch;
+                      });
+                      filtered.sort((a, b) => a.adresse.localeCompare(b.adresse));
+                    }
+                    return (
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px,1fr))", gap: 12 }}>
+                        {filtered.map(em => {
+                          const emSubs = em.subs;
+                          const pending = emSubs.filter(s => s.statut === "En attente").length;
+                          return (
+                            <div key={em.id} style={{ ...S.card, cursor: "pointer", transition: "all .2s", position: "relative" }} onClick={() => setOpenEmail(em.id)}>
+                              <div style={{ fontSize: 22, marginBottom: 8 }}>📧</div>
+                              <div style={{ fontWeight: 700, fontSize: 13, color: "#dde3f0", marginBottom: 4, wordBreak: "break-all" }}>{em.adresse}</div>
+                              <div style={{ fontSize: 11, color: "#3d5070", marginBottom: 4 }}>{emSubs.length} profil{emSubs.length > 1 ? "s" : ""}</div>
+                              {pending > 0 && <div style={{ fontSize: 10, color: "#f59e0b", fontWeight: 700 }}>⏳ {pending} en attente</div>}
+                              <button onClick={e => { e.stopPropagation(); requestDelete(`L'email "${em.adresse}" ainsi que tous les abonnés qui y sont liés seront supprimés définitivement. Cette action est irréversible.`, () => deleteEmail(em.id), "Supprimer cet email ?"); }} style={{ position: "absolute", top: 10, right: 10, background: "none", border: "none", cursor: "pointer", color: "#3d5070", fontSize: 14 }}>🗑️</button>
+                            </div>
+                          );
+                        })}
+                        <div style={{ ...S.card, cursor: "pointer", border: "1px dashed #1e2d4a", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, color: "#3d5070", minHeight: 110 }} onClick={() => setShowNewEmail(true)}>
+                          <span style={{ fontSize: 20 }}>+</span>
+                          <span style={{ fontSize: 13 }}>Nouvel email</span>
                         </div>
-                      );
-                    })}
-                    <div style={{ ...S.card, cursor: "pointer", border: "1px dashed #1e2d4a", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, color: "#3d5070", minHeight: 110 }} onClick={() => setShowNewEmail(true)}>
-                      <span style={{ fontSize: 20 }}>+</span>
-                      <span style={{ fontSize: 13 }}>Nouvel email</span>
-                    </div>
-                  </div>
+                      </div>
+                    );
+                  })()
                 )}
               </div>
             )}
@@ -1480,97 +1354,109 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
             {/* Niveau 3 — Profils */}
             {openEmail && (
               <div>
-                {emailSubs.length === 0 ? (
-                  <div style={{ ...S.card, textAlign: "center", padding: 50, color: "#3d5070" }}>
-                    <div style={{ fontSize: 32, marginBottom: 10 }}>📭</div>
-                    <div style={{ fontSize: 14 }}>Aucun profil dans cet email</div>
-                    <button style={{ ...S.btn(), marginTop: 16 }} onClick={() => setShowAddSub(true)}>+ Ajouter le premier profil</button>
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                    {emailSubs.map(s => {
-                      const rappel = getRappelInfo(s);
-                      const cfg = STATUT_CONFIG[s.statut] || STATUT_CONFIG["Inactif"];
-                      const isOpen = expandedSub === s.id;
-                      const initials = s.nom.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
-                      const avatarColor = ["#2563eb","#7c3aed","#10b981","#f59e0b","#ef4444","#ec4899","#06b6d4"][s.id.charCodeAt(1) % 7];
-                      const j = daysUntil(s.dateFin);
-                      return (
-                        <div key={s.id} style={{ ...S.card, padding: 0, overflow: "hidden", border: rappel ? `1px solid ${rappel.border}` : "1px solid #141d2e", transition: "all .2s" }}>
-                          <div onClick={() => setExpandedSub(isOpen ? null : s.id)} style={{ display: "flex", alignItems: "center", gap: 14, padding: "14px 18px", cursor: "pointer" }}>
-                            <div style={{ position: "relative", flexShrink: 0 }}>
-                              <div style={{ width: 46, height: 46, borderRadius: "50%", background: `linear-gradient(135deg,${avatarColor},${avatarColor}88)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16, fontWeight: 800, color: "#fff", border: `2px solid ${avatarColor}44` }}>{initials}</div>
-                              <div style={{ position: "absolute", bottom: 1, right: 1, width: 12, height: 12, borderRadius: "50%", background: cfg.color, border: "2px solid #0f1525" }} />
-                            </div>
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 3 }}>
-                                <div style={{ fontWeight: 700, fontSize: 14, color: "#dde3f0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{s.nom}</div>
-                                <span style={S.pill(cfg)}>{cfg.ico} {s.statut}</span>
-                                {rappel && <span style={{ background: rappel.bg, color: rappel.color, border: `1px solid ${rappel.border}`, borderRadius: 20, padding: "2px 8px", fontSize: 10, fontWeight: 700, whiteSpace: "nowrap" }}>{rappel.label}</span>}
+                <div style={{ marginBottom: 14 }}>
+                  <input
+                    style={S.input}
+                    placeholder="🔍 Rechercher un abonné par nom..."
+                    value={subscriberSearch}
+                    onChange={e => setSubscriberSearch(e.target.value)}
+                  />
+                </div>
+                {(() => {
+                  let filteredSubs = emailSubs;
+                  if (subscriberSearch.trim() !== "") {
+                    const q = normalize(subscriberSearch);
+                    filteredSubs = filteredSubs.filter(s => normalize(s.nom).startsWith(q));
+                  }
+                  if (filteredSubs.length === 0) {
+                    return (
+                      <div style={{ ...S.card, textAlign: "center", padding: 50, color: "#3d5070" }}>
+                        <div style={{ fontSize: 32, marginBottom: 10 }}>📭</div>
+                        <div style={{ fontSize: 14 }}>Aucun profil trouvé</div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      {filteredSubs.map(s => {
+                        const rappel = getRappelInfo(s);
+                        const cfg = STATUT_CONFIG[s.statut] || STATUT_CONFIG["Inactif"];
+                        const isOpen = expandedSub === s.id;
+                        const initials = s.nom.split(" ").map(w => w[0]).join("").slice(0, 2).toUpperCase();
+                        const avatarColor = ["#2563eb","#7c3aed","#10b981","#f59e0b","#ef4444","#ec4899","#06b6d4"][s.id.charCodeAt(1) % 7];
+                        const j = daysUntil(s.dateFin);
+                        return (
+                          <div key={s.id} style={{ ...S.card, padding: 0, overflow: "hidden", border: rappel ? `1px solid ${rappel.border}` : "1px solid #141d2e", transition: "all .2s" }}>
+                            <div onClick={() => setExpandedSub(isOpen ? null : s.id)} style={{ display: "flex", alignItems: "center", gap: 14, padding: "14px 18px", cursor: "pointer" }}>
+                              <div style={{ position: "relative", flexShrink: 0 }}>
+                                <div style={{ width: 46, height: 46, borderRadius: "50%", background: `linear-gradient(135deg,${avatarColor},${avatarColor}88)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16, fontWeight: 800, color: "#fff", border: `2px solid ${avatarColor}44` }}>{initials}</div>
+                                <div style={{ position: "absolute", bottom: 1, right: 1, width: 12, height: 12, borderRadius: "50%", background: cfg.color, border: "2px solid #0f1525" }} />
                               </div>
-                              <div style={{ fontSize: 11, color: "#64748b" }}>
-                                {s.statut === "Actif" && s.dateFin ? `Expire le ${fmtDate(s.dateFin)}` : s.statut === "En attente" ? "En attente de paiement" : "Inactif"}
-                                {" · "}<b style={{ color: "#10b981" }}>{s.net?.toLocaleString()} FCFA</b>
-                                {s.remise > 0 && <span style={{ color: "#f59e0b", marginLeft: 5 }}>(-{s.remise.toLocaleString()} F remise)</span>}
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 3 }}>
+                                  <div style={{ fontWeight: 700, fontSize: 14, color: "#dde3f0", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{s.nom}</div>
+                                  <span style={S.pill(cfg)}>{cfg.ico} {s.statut}</span>
+                                  {rappel && <span style={{ background: rappel.bg, color: rappel.color, border: `1px solid ${rappel.border}`, borderRadius: 20, padding: "2px 8px", fontSize: 10, fontWeight: 700, whiteSpace: "nowrap" }}>{rappel.label}</span>}
+                                </div>
+                                <div style={{ fontSize: 11, color: "#64748b" }}>
+                                  {s.statut === "Actif" && s.dateFin ? `Expire le ${fmtDate(s.dateFin)}` : s.statut === "En attente" ? "En attente de paiement" : "Inactif"}
+                                  {" · "}<b style={{ color: "#10b981" }}>{s.net?.toLocaleString()} FCFA</b>
+                                  {s.remise > 0 && <span style={{ color: "#f59e0b", marginLeft: 5 }}>(-{s.remise.toLocaleString()} F remise)</span>}
+                                </div>
                               </div>
+                              <div style={{ color: "#3d5070", fontSize: 16, transition: "transform .2s", transform: isOpen ? "rotate(90deg)" : "rotate(0deg)", flexShrink: 0 }}>›</div>
                             </div>
-                            <div style={{ color: "#3d5070", fontSize: 16, transition: "transform .2s", transform: isOpen ? "rotate(90deg)" : "rotate(0deg)", flexShrink: 0 }}>›</div>
+
+                            {isOpen && (
+                              <div style={{ borderTop: "1px solid #141d2e", padding: "16px 18px", background: "#090e1c" }}>
+                                <div style={{ marginBottom: 14 }}>
+                                  <div style={{ fontSize: 10, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 }}>🪪 ID Client</div>
+                                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                                    {[
+                                      { l: "Nom complet", v: s.nom, full: true },
+                                      { l: "Nombre de mois", v: s.mois ? `${s.mois} mois` : "—" },
+                                      { l: "Prix brut", v: s.prix ? `${s.prix.toLocaleString()} F` : "—" },
+                                      { l: "Remise", v: s.remise > 0 ? `-${s.remise.toLocaleString()} F` : "—", warn: s.remise > 0 },
+                                      { l: "Net encaissé", v: s.net ? `${s.net.toLocaleString()} F` : "—", green: true },
+                                      { l: "Date abonnement", v: fmtDate(s.dateAbonnement) || "—" },
+                                      { l: "Date expiration", v: fmtDate(s.dateFin) || "—", warn: j <= 7 && j >= 0 },
+                                    ].map((item, i) => (
+                                      <div key={i} style={{ background: "#0f1525", borderRadius: 8, padding: "9px 11px", border: "1px solid #141d2e", gridColumn: item.full ? "1 / -1" : undefined }}>
+                                        <div style={{ fontSize: 9, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 3 }}>{item.l}</div>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: item.green ? "#10b981" : item.warn ? "#fb923c" : "#dde3f0" }}>{item.v}</div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                <div style={{ marginBottom: 14 }}>
+                                  <div style={{ fontSize: 10, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 6 }}>Statut</div>
+                                  <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
+                                    {["Actif", "Inactif", "En attente"].map(st => (
+                                      <button key={st} onClick={() => toggleStatut(s.id, st)} style={{ background: s.statut === st ? STATUT_CONFIG[st].bg : "transparent", border: `1px solid ${s.statut === st ? STATUT_CONFIG[st].border : "#141d2e"}`, borderRadius: 8, padding: "5px 13px", cursor: "pointer", color: s.statut === st ? STATUT_CONFIG[st].color : "#3d5070", fontSize: 12, fontWeight: 700, fontFamily: "system-ui,sans-serif" }}>{STATUT_CONFIG[st].ico} {st}</button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                                  <button onClick={() => openEditModal(s)} style={{ background: "rgba(96,165,250,.12)", color: "#60a5fa", border: "1px solid rgba(96,165,250,.3)", borderRadius: 8, padding: "6px 14px", cursor: "pointer", fontFamily: "system-ui,sans-serif", fontSize: 12, fontWeight: 700 }}>✏️ Modifier</button>
+                                  <button onClick={() => { setMovingSubId(s.id); setShowMoveSub(true); }} style={{ ...S.ghost, padding: "6px 14px", fontSize: 12 }}>↗ Déplacer</button>
+                                  <button onClick={() => requestDelete(`L'abonné "${s.nom}" sera supprimé définitivement. Cette action est irréversible.`, async () => { await deleteSubscriber(s.id); setExpandedSub(null); }, "Supprimer cet abonné ?")} style={S.danger}>🗑️ Supprimer</button>
+                                </div>
+                              </div>
+                            )}
                           </div>
-
-                          {isOpen && (
-                            <div style={{ borderTop: "1px solid #141d2e", padding: "16px 18px", background: "#090e1c" }}>
-                              {/* ID Client */}
-                              <div style={{ marginBottom: 14 }}>
-                                <div style={{ fontSize: 10, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 8 }}>🪪 ID Client</div>
-                                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                                  {[
-                                    { l: "Nom complet", v: s.nom, full: true },
-                                    { l: "Nombre de mois", v: s.mois ? `${s.mois} mois` : "—" },
-                                    { l: "Prix brut", v: s.prix ? `${s.prix.toLocaleString()} F` : "—" },
-                                    { l: "Remise", v: s.remise > 0 ? `-${s.remise.toLocaleString()} F` : "—", warn: s.remise > 0 },
-                                    { l: "Net encaissé", v: s.net ? `${s.net.toLocaleString()} F` : "—", green: true },
-                                    { l: "Date abonnement", v: fmtDate(s.dateAbonnement) || "—" },
-                                    { l: "Date expiration", v: fmtDate(s.dateFin) || "—", warn: j <= 7 && j >= 0 },
-                                  ].map((item, i) => (
-                                    <div key={i} style={{ background: "#0f1525", borderRadius: 8, padding: "9px 11px", border: "1px solid #141d2e", gridColumn: item.full ? "1 / -1" : undefined }}>
-                                      <div style={{ fontSize: 9, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 3 }}>{item.l}</div>
-                                      <div style={{ fontSize: 13, fontWeight: 600, color: item.green ? "#10b981" : item.warn ? "#fb923c" : "#dde3f0" }}>{item.v}</div>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-
-                              {/* Statut */}
-                              <div style={{ marginBottom: 14 }}>
-                                <div style={{ fontSize: 10, color: "#3d5070", fontWeight: 700, textTransform: "uppercase", letterSpacing: 1, marginBottom: 6 }}>Statut</div>
-                                <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
-                                  {["Actif", "Inactif", "En attente"].map(st => (
-                                    <button key={st} onClick={() => toggleStatut(s.id, st)} style={{ background: s.statut === st ? STATUT_CONFIG[st].bg : "transparent", border: `1px solid ${s.statut === st ? STATUT_CONFIG[st].border : "#141d2e"}`, borderRadius: 8, padding: "5px 13px", cursor: "pointer", color: s.statut === st ? STATUT_CONFIG[st].color : "#3d5070", fontSize: 12, fontWeight: 700, fontFamily: "system-ui,sans-serif" }}>{STATUT_CONFIG[st].ico} {st}</button>
-                                  ))}
-                                </div>
-                              </div>
-
-                              {/* Boutons d'action */}
-                              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                                {/* V17 : bouton Modifier */}
-                                <button onClick={() => openEditModal(s)} style={{ background: "rgba(96,165,250,.12)", color: "#60a5fa", border: "1px solid rgba(96,165,250,.3)", borderRadius: 8, padding: "6px 14px", cursor: "pointer", fontFamily: "system-ui,sans-serif", fontSize: 12, fontWeight: 700 }}>✏️ Modifier</button>
-                                <button onClick={() => { setMovingSubId(s.id); setShowMoveSub(true); }} style={{ ...S.ghost, padding: "6px 14px", fontSize: 12 }}>↗ Déplacer</button>
-                                <button onClick={() => { deleteSubscriber(s.id); setExpandedSub(null); }} style={S.danger}>🗑️ Supprimer</button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
             )}
-
           </div>
         )}
 
-        {/* DEPENSES */}
+        {/* ─── DEPENSES (MODIFIÉ) ─── */}
         {page === "depenses" && (
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 22 }}>
@@ -1583,6 +1469,14 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
               </div>
               <button style={S.btn()} onClick={() => setShowAddDep(true)}>+ Nouvelle dépense</button>
             </div>
+            <div style={{ marginBottom: 14 }}>
+              <input
+                style={S.input}
+                placeholder="🔍 Rechercher une dépense (service, motif, montant)..."
+                value={expenseSearch}
+                onChange={e => setExpenseSearch(e.target.value)}
+              />
+            </div>
             {depenses.length === 0 ? (
               <div style={{ ...S.card, textAlign: "center", padding: 50, color: "#3d5070" }}>
                 <div style={{ fontSize: 32, marginBottom: 10 }}>📭</div>
@@ -1592,21 +1486,46 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
               <div style={S.card}>
                 <div style={{ overflowX: "auto" }}>
                   <table>
-                    <thead><tr>{["Date","Montant","Service","Motif","Admin","Actions"].map(h => <th key={h} style={S.thStyle}>{h}</th>)}</tr></thead>
+                    <thead>
+                      <tr>
+                        <th style={S.thStyle}>Service</th>
+                        <th style={S.thStyle}>Motif</th>
+                        <th style={S.thStyle}>Montant</th>
+                        <th style={S.thStyle}>Date</th>
+                        <th style={S.thStyle}>Actions</th>
+                      </tr>
+                    </thead>
                     <tbody>
-                      {[...depenses].sort((a,b) => b.date.localeCompare(a.date)).map(d => (
-                        <tr key={d.id}>
-                          <td style={{ ...S.tdStyle, color: "#64748b" }}>{fmtDate(d.date)}</td>
-                          <td style={{ ...S.tdStyle, color: "#ef4444", fontWeight: 700 }}>{d.montant?.toLocaleString()} FCFA</td>
-                          <td style={{ ...S.tdStyle, color: "#94a3b8" }}>{d.service}</td>
-                          <td style={{ ...S.tdStyle, color: "#64748b" }}>{d.motif}</td>
-                          <td style={{ ...S.tdStyle, color: "#3d5070", fontSize: 11 }}>{d.admin}</td>
-                          <td style={{ ...S.tdStyle, display: "flex", gap: 6 }}>
-                            <button onClick={() => { setEditDepData({ id: d.id, date: d.date, montant: d.montant?.toString() || "", service: d.service || "", motif: d.motif || "" }); setShowEditDep(true); }} style={{ ...S.ghost, padding: "4px 8px", fontSize: 12, color: "#60a5fa", borderColor: "rgba(96,165,250,.3)" }}>✏️</button>
-                            <button onClick={() => deleteDepense(d.id, d.service)} style={S.danger}>🗑️</button>
-                          </td>
-                        </tr>
-                      ))}
+                      {(() => {
+                        let filteredDep = [...depenses];
+                        if (expenseSearch.trim() !== "") {
+                          const q = normalize(expenseSearch);
+                          filteredDep = filteredDep.filter(d => {
+                            const serviceMatch = normalize(d.service).includes(q);
+                            const motifMatch = normalize(d.motif).includes(q);
+                            const montantMatch = d.montant?.toString().includes(q);
+                            return serviceMatch || motifMatch || montantMatch;
+                          });
+                          filteredDep.sort((a, b) => {
+                            const aStart = normalize(a.service).startsWith(q);
+                            const bStart = normalize(b.service).startsWith(q);
+                            if (aStart && !bStart) return -1;
+                            if (!aStart && bStart) return 1;
+                            return 0;
+                          });
+                        }
+                        return filteredDep.sort((a,b) => b.date.localeCompare(a.date)).map(d => (
+                          <tr key={d.id}>
+                            <td style={{ ...S.tdStyle, color: "#94a3b8" }}>{d.service}</td>
+                            <td style={{ ...S.tdStyle, color: "#64748b" }}>{d.motif}</td>
+                            <td style={{ ...S.tdStyle, color: "#ef4444", fontWeight: 700 }}>{d.montant?.toLocaleString()} FCFA</td>
+                            <td style={{ ...S.tdStyle, color: "#64748b" }}>{fmtDate(d.date)}</td>
+                            <td style={S.tdStyle}>
+                              <button onClick={() => requestDelete(`La dépense de ${d.montant?.toLocaleString()} FCFA (${d.service}) sera supprimée définitivement. Cette action est irréversible.`, () => deleteDepense(d.id, d.service), "Supprimer cette dépense ?")} style={S.danger}>🗑️</button>
+                            </td>
+                          </tr>
+                        ));
+                      })()}
                     </tbody>
                   </table>
                 </div>
@@ -1627,6 +1546,14 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                 </div>
               </div>
             </div>
+            <div style={{ marginBottom: 14 }}>
+              <input
+                style={S.input}
+                placeholder="🔍 Rechercher un paiement (nom, service, email, montant)..."
+                value={paymentSearch}
+                onChange={e => setPaymentSearch(e.target.value)}
+              />
+            </div>
             {transactions.length === 0 ? (
               <div style={{ ...S.card, textAlign: "center", padding: 50, color: "#3d5070" }}>
                 <div style={{ fontSize: 32, marginBottom: 10 }}>📭</div>
@@ -1636,25 +1563,45 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
               <div style={S.card}>
                 <div style={{ overflowX: "auto" }}>
                   <table>
-                    <thead><tr>{["Date","Abonné","Service","Email","Montant","Type",""].map(h => <th key={h} style={S.thStyle}>{h}</th>)}</tr></thead>
+                    <thead><tr>{["Date","Abonné","Service","Email","Montant","Type","Actions"].map(h => <th key={h} style={S.thStyle}>{h}</th>)}</tr></thead>
                     <tbody>
-                      {transactions.map(t => (
-                        <tr key={t.id}>
-                          <td style={{ ...S.tdStyle, color: "#64748b" }}>{fmtDate(t.datePaiement)}</td>
-                          <td style={{ ...S.tdStyle, color: "#dde3f0", fontWeight: 600 }}>{t.nom}</td>
-                          <td style={{ ...S.tdStyle, color: "#94a3b8" }}>{t.service}</td>
-                          <td style={{ ...S.tdStyle, color: "#3d5070", fontSize: 11 }}>{t.email}</td>
-                          <td style={{ ...S.tdStyle, color: "#10b981", fontWeight: 700 }}>{(t.montant||0).toLocaleString()} F</td>
-                          <td style={S.tdStyle}>
-                            <span style={{ background: t.type === "renouvellement" ? "rgba(124,58,237,.15)" : "rgba(16,185,129,.12)", color: t.type === "renouvellement" ? "#7c3aed" : "#10b981", border: `1px solid ${t.type === "renouvellement" ? "rgba(124,58,237,.3)" : "rgba(16,185,129,.3)"}`, borderRadius: 20, padding: "2px 9px", fontSize: 10, fontWeight: 700 }}>
-                              {t.type === "renouvellement" ? "🔄 Renouvellement" : "✨ Inscription"}
-                            </span>
-                          </td>
-                          <td style={S.tdStyle}>
-                            <button onClick={() => deleteTransaction(t.id, t.nom)} style={S.danger}>🗑️</button>
-                          </td>
-                        </tr>
-                      ))}
+                      {(() => {
+                        let filteredTx = [...transactions];
+                        if (paymentSearch.trim() !== "") {
+                          const q = normalize(paymentSearch);
+                          filteredTx = filteredTx.filter(t => {
+                            const nomMatch = normalize(t.nom).includes(q);
+                            const serviceMatch = normalize(t.service).includes(q);
+                            const emailMatch = normalize(t.email).includes(q);
+                            const montantMatch = t.montant?.toString().includes(q);
+                            return nomMatch || serviceMatch || emailMatch || montantMatch;
+                          });
+                        }
+                        return filteredTx.map(t => (
+                          <tr key={t.id}>
+                            <td style={{ ...S.tdStyle, color: "#64748b" }}>{fmtDate(t.datePaiement)}</td>
+                            <td style={{ ...S.tdStyle, color: "#dde3f0", fontWeight: 600 }}>{t.nom}</td>
+                            <td style={{ ...S.tdStyle, color: "#94a3b8" }}>{t.service}</td>
+                            <td style={{ ...S.tdStyle, color: "#3d5070", fontSize: 11 }}>{t.email}</td>
+                            <td style={{ ...S.tdStyle, color: "#10b981", fontWeight: 700 }}>{(t.montant||0).toLocaleString()} F</td>
+                            <td style={S.tdStyle}>
+                              <span style={{ background: t.type === "renouvellement" ? "rgba(124,58,237,.15)" : "rgba(16,185,129,.12)", color: t.type === "renouvellement" ? "#7c3aed" : "#10b981", border: `1px solid ${t.type === "renouvellement" ? "rgba(124,58,237,.3)" : "rgba(16,185,129,.3)"}`, borderRadius: 20, padding: "2px 9px", fontSize: 10, fontWeight: 700 }}>
+                                {t.type === "renouvellement" ? "🔄 Renouvellement" : "✨ Inscription"}
+                              </span>
+                            </td>
+                            <td style={S.tdStyle}>
+                              <button
+                                onClick={() => requestDelete(
+                                  `Le paiement de ${t.nom} (${t.montant?.toLocaleString()} FCFA) sera supprimé définitivement. Cette action est irréversible.`,
+                                  () => deleteTransaction(t.id),
+                                  "Supprimer ce paiement ?"
+                                )}
+                                style={S.danger}
+                              >🗑️</button>
+                            </td>
+                          </tr>
+                        ));
+                      })()}
                     </tbody>
                   </table>
                 </div>
@@ -1666,9 +1613,18 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
         {/* HISTORIQUE */}
         {page === "historique" && (() => {
           const sortedHistory = [...history].sort((a, b) => (b.mois || "").localeCompare(a.mois || ""));
-          const currentMonthEntry = sortedHistory.length > 0 ? sortedHistory[0] : null;
-          const otherMonths = sortedHistory.slice(1);
-          const selectedEntry = histMoisSelIdx !== null ? sortedHistory[histMoisSelIdx] : currentMonthEntry;
+          const filteredHistory = historySearch.trim() === "" ? sortedHistory : sortedHistory.filter(h => normalize(h.mois).includes(normalize(historySearch)));
+
+          let selectedEntry = null;
+          if (selectedHistoryId && filteredHistory.find(h => h.id === selectedHistoryId)) {
+            selectedEntry = filteredHistory.find(h => h.id === selectedHistoryId);
+          } else if (filteredHistory.length > 0) {
+            selectedEntry = filteredHistory[0];
+            if (selectedEntry.id !== selectedHistoryId) {
+              setSelectedHistoryId(selectedEntry.id);
+            }
+          }
+
           return (
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
@@ -1679,8 +1635,21 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                     <p style={{ color: "#3d5070", fontSize: 12, marginTop: 3 }}>{history.length} mois enregistrés</p>
                   </div>
                 </div>
-                {history.length > 0 && <button style={S.danger} onClick={() => setShowDelHist(true)}>🗑️ Effacer tout</button>}
+                <div style={{ display: "flex", gap: 8 }}>
+                  {history.length > 0 && <button style={S.btn()} onClick={archiveCurrentMonth}>📦 Archiver ce mois</button>}
+                  {history.length > 0 && <button style={S.danger} onClick={() => requestDelete("Tout l'historique mensuel sera supprimé définitivement. Cette action est irréversible.", clearHistory, "Effacer tout l'historique ?")}>🗑️ Effacer tout</button>}
+                </div>
               </div>
+
+              <div style={{ marginBottom: 14 }}>
+                <input
+                  style={S.input}
+                  placeholder="🔍 Rechercher un mois..."
+                  value={historySearch}
+                  onChange={e => setHistorySearch(e.target.value)}
+                />
+              </div>
+
               <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 10, marginBottom: 18 }}>
                 {[
                   { l: "Total abonnés", v: subscribers.length, c: "#2563eb", ico: "👥" },
@@ -1695,6 +1664,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                   </div>
                 ))}
               </div>
+
               {history.length === 0 ? (
                 <div style={{ ...S.card, textAlign: "center", padding: 50, color: "#3d5070" }}>
                   <div style={{ fontSize: 32, marginBottom: 10 }}>📭</div>
@@ -1702,44 +1672,39 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                 </div>
               ) : (
                 <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
-                    {currentMonthEntry && (
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <button onClick={() => { setHistMoisSelIdx(null); setHistDropdownOpen(false); }} style={{ background: histMoisSelIdx === null ? "rgba(224,32,32,.12)" : "#090e1c", border: `1px solid ${histMoisSelIdx === null ? "rgba(224,32,32,.4)" : "#141d2e"}`, borderRadius: 9, padding: "8px 16px", cursor: "pointer", color: histMoisSelIdx === null ? "#e02020" : "#64748b", fontSize: 13, fontWeight: 700, fontFamily: "system-ui,sans-serif" }}>
-                          📆 {currentMonthEntry.mois} <span style={{ fontSize: 10, background: "#e02020", color: "#fff", borderRadius: 20, padding: "1px 7px", marginLeft: 5 }}>En cours</span>
-                        </button>
-                        <button onClick={() => { deleteHistoryItem(currentMonthEntry.id); setHistMoisSelIdx(null); }} style={{ background: "rgba(239,68,68,.08)", border: "1px solid rgba(239,68,68,.2)", borderRadius: 7, padding: "6px 9px", cursor: "pointer", fontSize: 13, color: "#ef4444", fontFamily: "system-ui,sans-serif" }} title="Supprimer ce mois">🗑️</button>
-                      </div>
-                    )}
-                    {otherMonths.length > 0 && (
-                      <div style={{ position: "relative" }}>
-                        <button onClick={() => setHistDropdownOpen(p => !p)} style={{ background: histMoisSelIdx !== null ? "rgba(96,165,250,.1)" : "#090e1c", border: `1px solid ${histMoisSelIdx !== null ? "rgba(96,165,250,.4)" : "#141d2e"}`, borderRadius: 9, padding: "8px 16px", cursor: "pointer", color: histMoisSelIdx !== null ? "#60a5fa" : "#64748b", fontSize: 13, fontWeight: 600, fontFamily: "system-ui,sans-serif", display: "flex", alignItems: "center", gap: 7 }}>
-                          {histMoisSelIdx !== null ? `📆 ${sortedHistory[histMoisSelIdx].mois}` : "Autres mois"}
-                          <span style={{ fontSize: 10 }}>{histDropdownOpen ? "▲" : "▼"}</span>
-                        </button>
-                        {histDropdownOpen && (
-                          <div style={{ position: "absolute", top: 44, left: 0, background: "#0f1525", border: "1px solid #141d2e", borderRadius: 12, padding: 8, zIndex: 150, minWidth: 220, boxShadow: "0 8px 32px rgba(0,0,0,.6)" }}>
-                            {otherMonths.map((h, relIdx) => {
-                              const absIdx = relIdx + 1;
-                              return (
-                                <div key={h.id} style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 2 }}>
-                                  <button onClick={() => { setHistMoisSelIdx(absIdx); setHistDropdownOpen(false); }} style={{ flex: 1, textAlign: "left", background: histMoisSelIdx === absIdx ? "rgba(96,165,250,.1)" : "transparent", border: "none", borderRadius: 8, padding: "9px 13px", cursor: "pointer", color: histMoisSelIdx === absIdx ? "#60a5fa" : "#94a3b8", fontSize: 13, fontFamily: "system-ui,sans-serif" }}>
-                                    📆 {h.mois}
-                                  </button>
-                                  <button onClick={() => { deleteHistoryItem(h.id); if (histMoisSelIdx === absIdx) setHistMoisSelIdx(null); setHistDropdownOpen(false); }} style={{ background: "none", border: "none", cursor: "pointer", color: "#ef4444", fontSize: 14, padding: "6px 8px", borderRadius: 6, fontFamily: "system-ui,sans-serif" }} title="Supprimer">🗑️</button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+                    {filteredHistory.length === 0 ? (
+                      <div style={{ color: "#3d5070", fontSize: 13 }}>Aucun mois correspondant</div>
+                    ) : (
+                      filteredHistory.map(h => {
+                        const isSelected = selectedEntry && selectedEntry.id === h.id;
+                        return (
+                          <button
+                            key={h.id}
+                            onClick={() => setSelectedHistoryId(h.id)}
+                            style={{
+                              background: isSelected ? "rgba(224,32,32,.12)" : "#090e1c",
+                              border: `1px solid ${isSelected ? "rgba(224,32,32,.4)" : "#141d2e"}`,
+                              borderRadius: 9,
+                              padding: "8px 16px",
+                              cursor: "pointer",
+                              color: isSelected ? "#e02020" : "#64748b",
+                              fontSize: 13,
+                              fontWeight: isSelected ? 700 : 400,
+                              fontFamily: "system-ui,sans-serif",
+                            }}
+                          >
+                            📆 {h.mois}
+                          </button>
+                        );
+                      })
                     )}
                   </div>
                   {selectedEntry && (
                     <div style={{ ...S.card, marginBottom: 14 }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
                         <div style={{ fontWeight: 700, fontSize: 16, color: "#dde3f0" }}>📆 {selectedEntry.mois}</div>
-                        <button onClick={() => { deleteHistoryItem(selectedEntry.id); if (histMoisSelIdx !== null) setHistMoisSelIdx(null); }} style={S.danger}>🗑️</button>
+                        <button onClick={() => requestDelete(`L'entrée d'historique pour "${selectedEntry.mois}" sera supprimée définitivement. Cette action est irréversible.`, async () => { await deleteHistoryItem(selectedEntry.id); if (selectedHistoryId === selectedEntry.id) setSelectedHistoryId(filteredHistory.find(h => h.id !== selectedEntry.id)?.id || null); }, "Supprimer cette entrée ?")} style={S.danger}>🗑️</button>
                       </div>
                       <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 10 }}>
                         {[
@@ -1769,6 +1734,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
         {/* RAPPELS */}
         {page === "rappels" && (() => {
           const totalRappels = rappelsJ0.length + rappelsJ3.length + rappelsJ7.length;
+
           const RappelCard = ({ s, urgence }) => {
             const j = daysUntil(s.dateFin);
             const em = emails.find(e => e.id === s.emailId);
@@ -1787,19 +1753,53 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: 14, color: "#dde3f0", marginBottom: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{s.nom}</div>
                     <div style={{ fontSize: 11, color: "#64748b", marginBottom: 3 }}>{s.service}{em ? ` · ${em.adresse}` : ""}</div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                       <span style={{ background: c.bg, color: c.accent, border: `1px solid ${c.border}`, borderRadius: 20, padding: "2px 9px", fontSize: 10, fontWeight: 700 }}>⏰ {c.label}</span>
                       <span style={{ fontSize: 11, color: "#3d5070" }}>fin {fmtDate(s.dateFin)}</span>
+                      {s.renewalMissedCount > 0 && (
+                        <span style={{ background: "rgba(124,58,237,.12)", color: "#7c3aed", border: "1px solid rgba(124,58,237,.3)", borderRadius: 20, padding: "2px 9px", fontSize: 10, fontWeight: 700 }}>
+                          🔁 {s.renewalMissedCount} renouvellement{s.renewalMissedCount > 1 ? "s" : ""} manqué{s.renewalMissedCount > 1 ? "s" : ""}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
                   <button onClick={() => renewSubscriber(s.id)} style={{ background: "rgba(16,185,129,.15)", color: "#10b981", border: "1px solid rgba(16,185,129,.3)", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontFamily: "system-ui,sans-serif", fontSize: 11, fontWeight: 700 }}>🔄 Renouveler</button>
-                  <button onClick={() => deleteFromRappels(s.id)} style={{ background: "rgba(100,116,139,.1)", color: "#94a3b8", border: "1px solid rgba(100,116,139,.25)", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontFamily: "system-ui,sans-serif", fontSize: 11, fontWeight: 700 }}>🗑️ Supprimer</button>
+                  <button onClick={() => requestDelete(`L'abonné "${s.nom}" sera supprimé définitivement (l'historique des paiements sera conservé). Cette action est irréversible.`, () => deleteFromRappels(s.id), "Supprimer cet abonné ?")} style={{ background: "rgba(100,116,139,.1)", color: "#94a3b8", border: "1px solid rgba(100,116,139,.25)", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontFamily: "system-ui,sans-serif", fontSize: 11, fontWeight: 700 }}>🗑️ Supprimer</button>
                 </div>
               </div>
             );
           };
+
+          const InactifCard = ({ s }) => {
+            const em = emails.find(e => e.id === s.emailId);
+            const initials = s.nom.split(" ").map(w => w[0]).join("").slice(0,2).toUpperCase();
+            const avatarColor = ["#2563eb","#7c3aed","#10b981","#f59e0b","#ef4444","#ec4899","#06b6d4"][s.id.charCodeAt(1) % 7];
+            const joursEcoules = Math.abs(daysUntil(s.dateFin));
+            return (
+              <div style={{ background: "linear-gradient(145deg,#1a0a0a,#200d0d)", border: "1px solid rgba(239,68,68,.25)", borderRadius: 13, padding: "14px 16px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 13 }}>
+                  <div style={{ width: 44, height: 44, borderRadius: "50%", background: `linear-gradient(135deg,${avatarColor},${avatarColor}88)`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, fontWeight: 800, color: "#fff", border: `2px solid ${avatarColor}44`, flexShrink: 0 }}>{initials}</div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: 14, color: "#dde3f0", marginBottom: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{s.nom}</div>
+                    <div style={{ fontSize: 11, color: "#64748b", marginBottom: 3 }}>{s.service}{em ? ` · ${em.adresse}` : ""}</div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span style={{ background: "rgba(239,68,68,.12)", color: "#ef4444", border: "1px solid rgba(239,68,68,.3)", borderRadius: 20, padding: "2px 9px", fontSize: 10, fontWeight: 700 }}>
+                        ⏰ Expiré depuis {joursEcoules} jour{joursEcoules > 1 ? "s" : ""}
+                      </span>
+                      <span style={{ fontSize: 11, color: "#3d5070" }}>fin {fmtDate(s.dateFin)}</span>
+                    </div>
+                  </div>
+                </div>
+                <div style={{ marginTop: 10, display: "flex", gap: 7, flexWrap: "wrap" }}>
+                  <button onClick={() => renewSubscriber(s.id)} style={{ background: "rgba(16,185,129,.15)", color: "#10b981", border: "1px solid rgba(16,185,129,.3)", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontFamily: "system-ui,sans-serif", fontSize: 11, fontWeight: 700 }}>🔄 Renouveler</button>
+                  <button onClick={() => requestDelete(`L'abonné "${s.nom}" sera supprimé définitivement (l'historique des paiements sera conservé). Cette action est irréversible.`, () => deleteFromRappels(s.id), "Supprimer cet abonné ?")} style={{ background: "rgba(100,116,139,.1)", color: "#94a3b8", border: "1px solid rgba(100,116,139,.25)", borderRadius: 8, padding: "6px 12px", cursor: "pointer", fontFamily: "system-ui,sans-serif", fontSize: 11, fontWeight: 700 }}>🗑️ Supprimer</button>
+                </div>
+              </div>
+            );
+          };
+
           return (
             <div>
               <div style={{ marginBottom: 20 }}>
@@ -1808,6 +1808,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                   {totalRappels === 0 ? "Aucun abonné n'expire dans les 7 prochains jours" : `${totalRappels} abonné${totalRappels > 1 ? "s" : ""} à renouveler`}
                 </p>
               </div>
+
               {totalRappels > 0 && (
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 10, marginBottom: 20 }}>
                   {[
@@ -1823,6 +1824,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                   ))}
                 </div>
               )}
+
               {totalRappels === 0 ? (
                 <div style={{ ...S.card, textAlign: "center", padding: 60 }}>
                   <div style={{ fontSize: 48, marginBottom: 14 }}>✅</div>
@@ -1834,6 +1836,24 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                   {rappelsJ0.length > 0 && <div><div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}><div style={{ width: 10, height: 10, borderRadius: "50%", background: "#ef4444", boxShadow: "0 0 8px #ef4444" }} /><span style={{ fontSize: 12, fontWeight: 800, color: "#ef4444", textTransform: "uppercase", letterSpacing: 1 }}>🔴 Expire aujourd'hui — {rappelsJ0.length} abonné{rappelsJ0.length > 1 ? "s" : ""}</span></div><div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{rappelsJ0.map(s => <RappelCard key={s.id} s={s} urgence={0} />)}</div></div>}
                   {rappelsJ3.length > 0 && <div><div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}><div style={{ width: 10, height: 10, borderRadius: "50%", background: "#ef4444" }} /><span style={{ fontSize: 12, fontWeight: 800, color: "#ef4444", textTransform: "uppercase", letterSpacing: 1 }}>🟠 Dans 1 à 3 jours — {rappelsJ3.length} abonné{rappelsJ3.length > 1 ? "s" : ""}</span></div><div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{rappelsJ3.map(s => <RappelCard key={s.id} s={s} urgence={1} />)}</div></div>}
                   {rappelsJ7.length > 0 && <div><div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}><div style={{ width: 10, height: 10, borderRadius: "50%", background: "#fb923c" }} /><span style={{ fontSize: 12, fontWeight: 800, color: "#fb923c", textTransform: "uppercase", letterSpacing: 1 }}>🟡 Dans 4 à 7 jours — {rappelsJ7.length} abonné{rappelsJ7.length > 1 ? "s" : ""}</span></div><div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{rappelsJ7.map(s => <RappelCard key={s.id} s={s} urgence={2} />)}</div></div>}
+                </div>
+              )}
+
+              {/* Inactifs récents */}
+              {nonRenouveles.length > 0 && (
+                <div style={{ marginTop: 30 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+                    <div style={{ width: 10, height: 10, borderRadius: "50%", background: "#ef4444" }} />
+                    <span style={{ fontSize: 12, fontWeight: 800, color: "#ef4444", textTransform: "uppercase", letterSpacing: 1 }}>
+                      🚫 Inactifs récents — {nonRenouveles.length} abonné{nonRenouveles.length > 1 ? "s" : ""}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {[...nonRenouveles]
+                      .sort((a, b) => (b.dateFin || "").localeCompare(a.dateFin || ""))
+                      .map(s => <InactifCard key={s.id} s={s} />)
+                    }
+                  </div>
                 </div>
               )}
             </div>
@@ -1850,7 +1870,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
               </div>
               <div style={{ display: "flex", gap: 9, alignItems: "center" }}>
                 <div style={{ fontSize: 12, color: "#3d5070" }}>{logs.length} actions</div>
-                {logs.length > 0 && <button onClick={clearLogs} style={S.danger}>Effacer</button>}
+                {logs.length > 0 && <button onClick={() => requestDelete("Tout le journal d'activité sera supprimé définitivement. Cette action est irréversible.", clearLogs, "Effacer tout le journal ?")} style={S.danger}>Effacer</button>}
               </div>
             </div>
             <div style={S.card}>
@@ -1907,11 +1927,9 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
           <div style={S.modal}>
             <div style={{ fontSize: 16, fontWeight: 800, color: "#dde3f0", marginBottom: 20 }}>📁 Créer un nouveau service</div>
             <label style={S.label}>Nom du service (ex: Netflix, Spotify)</label>
-            <input style={{ ...S.input, marginBottom: 14 }} placeholder="Netflix, ChatGPT, Spotify..." value={newServiceNom} onChange={e => setNewServiceNom(e.target.value)} autoFocus />
-            <label style={S.label}>Prix / mois (FCFA)</label>
-            <input style={{ ...S.input, marginBottom: 20 }} type="number" min="0" placeholder="2500" value={newServicePrix} onChange={e => setNewServicePrix(e.target.value)} onKeyDown={e => e.key === "Enter" && createService()} />
+            <input style={{ ...S.input, marginBottom: 20 }} placeholder="Netflix, ChatGPT, Spotify..." value={newServiceNom} onChange={e => setNewServiceNom(e.target.value)} onKeyDown={e => e.key === "Enter" && createService()} autoFocus />
             <div style={{ display: "flex", gap: 9 }}>
-              <button style={{ ...S.ghost, flex: 1 }} onClick={() => { setShowNewService(false); setNewServiceNom(""); setNewServicePrix(""); }}>Annuler</button>
+              <button style={{ ...S.ghost, flex: 1 }} onClick={() => setShowNewService(false)}>Annuler</button>
               <button style={{ ...S.btn(), flex: 2 }} onClick={createService}>Créer le service</button>
             </div>
           </div>
@@ -1934,44 +1952,43 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
         </div>
       )}
 
-      {/* ═══════════════ Modal Ajouter profil — V17 : remise FCFA ═══════════════ */}
+      {/* Modal Ajouter profil */}
       {showAddSub && (() => {
         const serviceNom = currentServiceObj?.nom || "";
         const tarif = getTarif(serviceNom);
         const today2 = today();
 
-        const effectiveDateAbo = newSub.dateAbonnement || today2;
-        const calcDateFin = (m, dateAbo) => {
-          if (!m || !dateAbo) return "";
-          const d = new Date(dateAbo);
-          d.setMonth(d.getMonth() + m);
-          return d.toISOString().slice(0, 10);
-        };
-
-        const handleMoisChange = (val) => {
+        // MODIFICATION : handlers avec calcul des dates
+        const handleAddSubMoisChange = (val) => {
           const m = parseInt(val) || 0;
           const prixCalc = tarif > 0 && m > 0 ? tarif * m : "";
-          const dateFinCalc = calcDateFin(m, effectiveDateAbo);
-          setNewSub({ ...newSub, mois: val, prix: prixCalc !== "" ? prixCalc.toString() : "", dateFin: dateFinCalc });
+          const dateDebut = newSub.dateDebut || today2;
+          let dateFin = "";
+          if (m > 0 && dateDebut) {
+            const d = new Date(dateDebut);
+            d.setMonth(d.getMonth() + m);
+            dateFin = d.toISOString().slice(0, 10);
+          }
+          setNewSub({ ...newSub, mois: val, prix: prixCalc !== "" ? prixCalc.toString() : "", dateFin });
         };
 
-        const handlePrixChange = (val) => {
-          const p = parseFloat(val) || 0;
-          const moisCalc = tarif > 0 && p > 0 ? Math.round(p / tarif) : "";
-          setNewSub({ ...newSub, prix: val, mois: moisCalc !== "" ? moisCalc.toString() : "" });
-        };
-
-        const handleDateAboChange = (val) => {
+        const handleAddSubDateDebutChange = (val) => {
           const m = parseInt(newSub.mois) || 0;
-          const dateFinCalc = calcDateFin(m, val);
-          setNewSub({ ...newSub, dateAbonnement: val, dateFin: dateFinCalc });
+          let dateFin = newSub.dateFin;
+          if (m > 0 && val) {
+            const d = new Date(val);
+            d.setMonth(d.getMonth() + m);
+            dateFin = d.toISOString().slice(0, 10);
+          } else if (!val) {
+            dateFin = "";
+          }
+          setNewSub({ ...newSub, dateDebut: val, dateFin });
         };
 
         const moisNum = parseInt(newSub.mois) || 0;
         const prixNum = parseFloat(newSub.prix) || 0;
         const remiseNum = parseFloat(newSub.remise) || 0;
         const netCalc = Math.max(0, prixNum - remiseNum);
-        const dateFinAuto = newSub.dateFin || calcDateFin(moisNum, effectiveDateAbo);
         const isModified = tarif > 0 && prixNum > 0 && moisNum > 0 && prixNum !== tarif * moisNum;
 
         return (
@@ -1984,13 +2001,11 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                 {currentEmailObj?.adresse && <span style={{ color: "#3d5070" }}> · {currentEmailObj.adresse}</span>}
               </div>
 
-              {/* Nom complet */}
               <div style={{ marginBottom: 14 }}>
                 <label style={S.label}>Nom complet ✍️</label>
                 <input style={S.input} placeholder="Moussa Traoré" value={newSub.nom} onChange={e => setNewSub({ ...newSub, nom: e.target.value })} autoFocus />
               </div>
 
-              {/* Remise FCFA — optionnelle, AVANT les mois */}
               <div style={{ marginBottom: 14 }}>
                 <label style={S.label}>Remise (FCFA) — optionnel</label>
                 <input
@@ -2006,9 +2021,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                 )}
               </div>
 
-              {/* Grille mois ↔ prix */}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 14 }}>
-                {/* Mois */}
                 <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: "1px solid rgba(96,165,250,.3)" }}>
                   <label style={{ ...S.label, marginBottom: 4 }}>
                     Mois ✍️ {moisNum > 0 && <span style={{ color: "#60a5fa", fontWeight: 400 }}>{moisNum} mois</span>}
@@ -2017,11 +2030,10 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                     style={{ ...S.input, padding: "6px 8px", fontSize: 15, fontWeight: 800, color: "#60a5fa", background: "transparent", border: "none", width: "100%" }}
                     type="number" min="1" placeholder="1, 2, 3..."
                     value={newSub.mois}
-                    onChange={e => handleMoisChange(e.target.value)}
+                    onChange={e => handleAddSubMoisChange(e.target.value)}
                   />
                 </div>
 
-                {/* Prix */}
                 <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: `1px solid ${isModified ? "rgba(245,158,11,.4)" : "rgba(16,185,129,.3)"}` }}>
                   <label style={{ ...S.label, marginBottom: 4 }}>
                     Prix FCFA {isModified ? <span style={{ color: "#f59e0b", fontWeight: 400 }}>modifié</span> : <span style={{ color: "#10b981", fontWeight: 400 }}>auto</span>}
@@ -2030,48 +2042,45 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                     style={{ ...S.input, padding: "6px 8px", fontSize: 15, fontWeight: 800, color: isModified ? "#f59e0b" : "#10b981", background: "transparent", border: "none", width: "100%" }}
                     type="number" min="0" placeholder={tarif > 0 && moisNum > 0 ? (tarif * moisNum).toString() : "0"}
                     value={newSub.prix}
-                    onChange={e => handlePrixChange(e.target.value)}
+                    onChange={e => {
+                      const val = e.target.value;
+                      const p = parseFloat(val) || 0;
+                      // Optionnel : on pourrait recalculer le mois si on modifie le prix, mais on laisse l'utilisateur gérer
+                      setNewSub({ ...newSub, prix: val });
+                    }}
                   />
                 </div>
 
-                {/* Date abonnement — modifiable */}
-                <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: `1px solid ${newSub.dateAbonnement ? "rgba(245,158,11,.4)" : "rgba(96,165,250,.3)"}` }}>
-                  <label style={{ ...S.label, marginBottom: 4 }}>
-                    Date début {newSub.dateAbonnement ? <span style={{ color: "#f59e0b", fontWeight: 400 }}>modifiée</span> : <span style={{ color: "#60a5fa", fontWeight: 400 }}>auto</span>}
-                  </label>
+                <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: "1px solid rgba(96,165,250,.15)" }}>
+                  <label style={S.label}>Date de début</label>
                   <input
+                    style={{ ...S.input, padding: "6px 8px", fontSize: 13, fontWeight: 600, color: "#60a5fa", background: "transparent", border: "none", width: "100%" }}
                     type="date"
-                    style={{ ...S.input, padding: "4px 6px", fontSize: 13, fontWeight: 700, color: newSub.dateAbonnement ? "#f59e0b" : "#60a5fa", background: "transparent", border: "none", width: "100%" }}
-                    value={newSub.dateAbonnement || today2}
-                    onChange={e => handleDateAboChange(e.target.value)}
+                    value={newSub.dateDebut || ""}
+                    onChange={e => handleAddSubDateDebutChange(e.target.value)}
                   />
                 </div>
 
-                {/* Date expiration — modifiable */}
-                <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: `1px solid ${dateFinAuto ? "rgba(16,185,129,.3)" : "rgba(96,165,250,.15)"}` }}>
-                  <label style={{ ...S.label, marginBottom: 4 }}>
-                    Date fin {newSub.dateFin ? <span style={{ color: "#f59e0b", fontWeight: 400 }}>modifiée</span> : <span style={{ color: "#10b981", fontWeight: 400 }}>auto</span>}
-                  </label>
+                <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: `1px solid ${newSub.dateFin ? "rgba(16,185,129,.25)" : "rgba(96,165,250,.15)"}` }}>
+                  <label style={S.label}>Date de fin</label>
                   <input
+                    style={{ ...S.input, padding: "6px 8px", fontSize: 13, fontWeight: 600, color: newSub.dateFin ? "#10b981" : "#3d5070", background: "transparent", border: "none", width: "100%" }}
                     type="date"
-                    style={{ ...S.input, padding: "4px 6px", fontSize: 13, fontWeight: 700, color: newSub.dateFin ? "#f59e0b" : "#10b981", background: "transparent", border: "none", width: "100%" }}
-                    value={dateFinAuto || ""}
+                    value={newSub.dateFin || ""}
                     onChange={e => setNewSub({ ...newSub, dateFin: e.target.value })}
                   />
                 </div>
               </div>
 
-              {/* Récap net */}
               {moisNum > 0 && prixNum > 0 && (
                 <div style={{ background: remiseNum > 0 ? "rgba(245,158,11,.07)" : "rgba(16,185,129,.07)", border: `1px solid ${remiseNum > 0 ? "rgba(245,158,11,.2)" : "rgba(16,185,129,.2)"}`, borderRadius: 8, padding: "8px 12px", marginBottom: 14, fontSize: 11, color: remiseNum > 0 ? "#f59e0b" : "#10b981" }}>
                   {remiseNum > 0
-                    ? `💛 ${moisNum} mois · Prix ${prixNum.toLocaleString()} F − Remise ${remiseNum.toLocaleString()} F = Net ${netCalc.toLocaleString()} FCFA${dateFinAuto ? ` · Expire le ${fmtDate(dateFinAuto)}` : ""}`
-                    : `✅ ${moisNum} mois · ${prixNum.toLocaleString()} FCFA${dateFinAuto ? ` · Expire le ${fmtDate(dateFinAuto)}` : ""}`
+                    ? `💛 ${moisNum} mois · Prix ${prixNum.toLocaleString()} F − Remise ${remiseNum.toLocaleString()} F = Net ${netCalc.toLocaleString()} FCFA${newSub.dateFin ? ` · Fin le ${fmtDate(newSub.dateFin)}` : ""}`
+                    : `✅ ${moisNum} mois · ${prixNum.toLocaleString()} FCFA${newSub.dateFin ? ` · Fin le ${fmtDate(newSub.dateFin)}` : ""}`
                   }
                 </div>
               )}
 
-              {/* Statut */}
               <div style={{ marginBottom: 6 }}>
                 <label style={S.label}>Statut initial</label>
                 <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
@@ -2093,7 +2102,7 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
         );
       })()}
 
-      {/* ═══════════════ V17 : Modal Édition depuis profil ═══════════════ */}
+      {/* Modal Édition depuis profil */}
       {editModalSubId && (() => {
         const s = subscribers.find(x => x.id === editModalSubId);
         if (!s) return null;
@@ -2103,20 +2112,33 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
         const remiseNum = parseFloat(editSub.remise) || 0;
         const netCalc = Math.max(0, prixNum - remiseNum);
 
-        const effectiveDateAboEdit = editSub.dateAbonnement || s.dateAbonnement || today();
-        const calcDateFinEdit = (m, dateAbo) => {
-          if (!m || !dateAbo) return "";
-          const d = new Date(dateAbo);
-          d.setMonth(d.getMonth() + m);
-          return d.toISOString().slice(0, 10);
-        };
-        const dateFinPreview = editSub.dateFin || calcDateFinEdit(moisNum, effectiveDateAboEdit);
-
+        // HANDLERS pour édition
         const handleEditMoisChange = (val) => {
           const m = parseInt(val) || 0;
           const prixCalc = tarif > 0 && m > 0 ? tarif * m : editSub.prix;
-          const dateFinCalc = calcDateFinEdit(m, effectiveDateAboEdit);
-          setEditSub({ ...editSub, mois: val, prix: prixCalc !== "" ? prixCalc.toString() : editSub.prix, dateFin: dateFinCalc });
+          const dateDebut = editSub.dateDebut || s.dateAbonnement || today();
+          let dateFin = editSub.dateFin;
+          if (m > 0 && dateDebut) {
+            const d = new Date(dateDebut);
+            d.setMonth(d.getMonth() + m);
+            dateFin = d.toISOString().slice(0, 10);
+          } else {
+            dateFin = "";
+          }
+          setEditSub({ ...editSub, mois: val, prix: prixCalc !== "" ? prixCalc.toString() : editSub.prix, dateFin });
+        };
+
+        const handleEditDateDebutChange = (val) => {
+          const m = parseInt(editSub.mois) || 0;
+          let dateFin = editSub.dateFin;
+          if (m > 0 && val) {
+            const d = new Date(val);
+            d.setMonth(d.getMonth() + m);
+            dateFin = d.toISOString().slice(0, 10);
+          } else if (!val) {
+            dateFin = "";
+          }
+          setEditSub({ ...editSub, dateDebut: val, dateFin });
         };
 
         return (
@@ -2127,7 +2149,6 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                 <b style={{ color: "#dde3f0" }}>{s.nom}</b> · <span style={{ color: "#60a5fa" }}>{s.service}</span>
               </div>
 
-              {/* Remise FCFA */}
               <div style={{ marginBottom: 14 }}>
                 <label style={S.label}>Remise (FCFA) — optionnel</label>
                 <input
@@ -2138,7 +2159,6 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                 />
               </div>
 
-              {/* Grille mois + prix */}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 14 }}>
                 <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: "1px solid rgba(96,165,250,.3)" }}>
                   <label style={{ ...S.label, marginBottom: 4 }}>Mois ✍️</label>
@@ -2159,43 +2179,32 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                   />
                 </div>
 
-                {/* Date début — modifiable */}
-                <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: `1px solid ${editSub.dateAbonnement && editSub.dateAbonnement !== s.dateAbonnement ? "rgba(245,158,11,.4)" : "rgba(96,165,250,.3)"}` }}>
-                  <label style={{ ...S.label, marginBottom: 4 }}>
-                    Date début {editSub.dateAbonnement && editSub.dateAbonnement !== s.dateAbonnement ? <span style={{ color: "#f59e0b", fontWeight: 400 }}>modifiée</span> : <span style={{ color: "#60a5fa", fontWeight: 400 }}>actuelle</span>}
-                  </label>
+                <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: "1px solid rgba(96,165,250,.15)" }}>
+                  <label style={S.label}>Date de début</label>
                   <input
+                    style={{ ...S.input, padding: "6px 8px", fontSize: 13, fontWeight: 600, color: "#60a5fa", background: "transparent", border: "none", width: "100%" }}
                     type="date"
-                    style={{ ...S.input, padding: "4px 6px", fontSize: 13, fontWeight: 700, color: "#60a5fa", background: "transparent", border: "none", width: "100%" }}
-                    value={effectiveDateAboEdit}
-                    onChange={e => {
-                      const m = parseInt(editSub.mois) || 0;
-                      const dateFinCalc = calcDateFinEdit(m, e.target.value);
-                      setEditSub({ ...editSub, dateAbonnement: e.target.value, dateFin: dateFinCalc });
-                    }}
+                    value={editSub.dateDebut || ""}
+                    onChange={e => handleEditDateDebutChange(e.target.value)}
                   />
                 </div>
 
-                {/* Date fin — modifiable */}
-                <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: `1px solid ${dateFinPreview ? "rgba(16,185,129,.3)" : "rgba(96,165,250,.15)"}` }}>
-                  <label style={{ ...S.label, marginBottom: 4 }}>
-                    Date fin {editSub.dateFin && editSub.dateFin !== s.dateFin ? <span style={{ color: "#f59e0b", fontWeight: 400 }}>modifiée</span> : <span style={{ color: "#10b981", fontWeight: 400 }}>auto</span>}
-                  </label>
+                <div style={{ background: "#090e1c", borderRadius: 10, padding: "10px 13px", border: `1px solid ${editSub.dateFin ? "rgba(16,185,129,.25)" : "rgba(96,165,250,.15)"}` }}>
+                  <label style={S.label}>Date de fin</label>
                   <input
+                    style={{ ...S.input, padding: "6px 8px", fontSize: 13, fontWeight: 600, color: editSub.dateFin ? "#10b981" : "#3d5070", background: "transparent", border: "none", width: "100%" }}
                     type="date"
-                    style={{ ...S.input, padding: "4px 6px", fontSize: 13, fontWeight: 700, color: "#10b981", background: "transparent", border: "none", width: "100%" }}
-                    value={dateFinPreview || ""}
+                    value={editSub.dateFin || ""}
                     onChange={e => setEditSub({ ...editSub, dateFin: e.target.value })}
                   />
                 </div>
               </div>
 
-              {/* Récap */}
               {moisNum > 0 && (
                 <div style={{ background: remiseNum > 0 ? "rgba(245,158,11,.07)" : "rgba(16,185,129,.07)", border: `1px solid ${remiseNum > 0 ? "rgba(245,158,11,.2)" : "rgba(16,185,129,.2)"}`, borderRadius: 8, padding: "8px 12px", marginBottom: 18, fontSize: 11, color: remiseNum > 0 ? "#f59e0b" : "#10b981" }}>
                   {remiseNum > 0
-                    ? `💛 ${moisNum} mois · Prix ${prixNum.toLocaleString()} F − Remise ${remiseNum.toLocaleString()} F = Net ${netCalc.toLocaleString()} FCFA${dateFinPreview ? ` · Fin ${fmtDate(dateFinPreview)}` : ""}`
-                    : `✅ ${moisNum} mois · ${prixNum.toLocaleString()} FCFA${dateFinPreview ? ` · Fin ${fmtDate(dateFinPreview)}` : ""}`
+                    ? `💛 ${moisNum} mois · Prix ${prixNum.toLocaleString()} F − Remise ${remiseNum.toLocaleString()} F = Net ${netCalc.toLocaleString()} FCFA${editSub.dateFin ? ` · Fin ${fmtDate(editSub.dateFin)}` : ""}`
+                    : `✅ ${moisNum} mois · ${prixNum.toLocaleString()} FCFA${editSub.dateFin ? ` · Fin ${fmtDate(editSub.dateFin)}` : ""}`
                   }
                 </div>
               )}
@@ -2225,81 +2234,6 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
             <div style={{ display: "flex", gap: 9 }}>
               <button style={{ ...S.ghost, flex: 1 }} onClick={() => setShowMoveSub(false)}>Annuler</button>
               <button style={{ ...S.btn(), flex: 2 }} onClick={moveSubscriber}>Déplacer</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Édition Service */}
-      {showEditService && (
-        <div style={S.modalBg} onClick={e => e.target === e.currentTarget && setShowEditService(false)}>
-          <div style={S.modal}>
-            <div style={{ fontSize: 16, fontWeight: 800, color: "#dde3f0", marginBottom: 20 }}>✏️ Modifier le service</div>
-            <label style={S.label}>Nom du service</label>
-            <input style={{ ...S.input, marginBottom: 14 }} value={editServiceData.nom} onChange={e => setEditServiceData({ ...editServiceData, nom: e.target.value })} />
-            <label style={S.label}>Prix / mois (FCFA)</label>
-            <input style={{ ...S.input, marginBottom: 20 }} type="number" min="0" value={editServiceData.prixMois} onChange={e => setEditServiceData({ ...editServiceData, prixMois: e.target.value })} />
-            <div style={{ display: "flex", gap: 9 }}>
-              <button style={{ ...S.ghost, flex: 1 }} onClick={() => setShowEditService(false)}>Annuler</button>
-              <button style={{ ...S.btn(), flex: 2 }} onClick={updateService}>✅ Enregistrer</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Édition Email */}
-      {showEditEmail && (
-        <div style={S.modalBg} onClick={e => e.target === e.currentTarget && setShowEditEmail(false)}>
-          <div style={S.modal}>
-            <div style={{ fontSize: 16, fontWeight: 800, color: "#dde3f0", marginBottom: 20 }}>✏️ Modifier l'adresse email</div>
-            <label style={S.label}>Adresse email</label>
-            <input style={{ ...S.input, marginBottom: 20 }} type="email" value={editEmailData.adresse} onChange={e => setEditEmailData({ ...editEmailData, adresse: e.target.value })} autoFocus />
-            <div style={{ display: "flex", gap: 9 }}>
-              <button style={{ ...S.ghost, flex: 1 }} onClick={() => setShowEditEmail(false)}>Annuler</button>
-              <button style={{ ...S.btn(), flex: 2 }} onClick={updateEmail}>✅ Enregistrer</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Édition Dépense */}
-      {showEditDep && (
-        <div style={S.modalBg} onClick={e => e.target === e.currentTarget && setShowEditDep(false)}>
-          <div style={{ ...S.modal, maxWidth: 420 }}>
-            <div style={{ fontSize: 16, fontWeight: 800, color: "#dde3f0", marginBottom: 20 }}>✏️ Modifier la dépense</div>
-            {[
-              { k: "date", l: "Date", t: "date" },
-              { k: "montant", l: "Montant (FCFA)", p: "15000", t: "number" },
-              { k: "service", l: "Service", p: "Netflix" },
-              { k: "motif", l: "Motif", p: "Renouvellement compte" },
-            ].map(f => (
-              <div key={f.k} style={{ marginBottom: 13 }}>
-                <label style={S.label}>{f.l}</label>
-                <input style={S.input} type={f.t || "text"} placeholder={f.p || ""} value={editDepData[f.k] || ""} onChange={e => setEditDepData({ ...editDepData, [f.k]: e.target.value })} />
-              </div>
-            ))}
-            <div style={{ display: "flex", gap: 9 }}>
-              <button style={{ ...S.ghost, flex: 1 }} onClick={() => setShowEditDep(false)}>Annuler</button>
-              <button style={{ ...S.btn(), flex: 2 }} onClick={updateDepense}>✅ Enregistrer</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Reset */}
-      {showReset && (
-        <div style={S.modalBg} onClick={e => e.target === e.currentTarget && setShowReset(false)}>
-          <div style={{ ...S.modal, maxWidth: 340 }}>
-            <div style={{ fontSize: 32, textAlign: "center", marginBottom: 12 }}>⚠️</div>
-            <div style={{ fontSize: 16, fontWeight: 800, color: "#ef4444", marginBottom: 12, textAlign: "center" }}>Réinitialisation totale</div>
-            <p style={{ fontSize: 13, color: "#94a3b8", lineHeight: 1.7, marginBottom: 24, textAlign: "center" }}>
-              Cette action supprimera <b style={{ color: "#dde3f0" }}>TOUTES</b> les données :<br />
-              abonnés, services, emails, transactions,<br />dépenses, logs et historique.<br />
-              <b style={{ color: "#ef4444" }}>Irréversible.</b>
-            </p>
-            <div style={{ display: "flex", gap: 10 }}>
-              <button style={{ ...S.ghost, flex: 1 }} onClick={() => setShowReset(false)}>Annuler</button>
-              <button style={{ ...S.danger, flex: 1, justifyContent: "center" }} onClick={resetAllData}>Confirmer</button>
             </div>
           </div>
         </div>
@@ -2335,14 +2269,21 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
         const s = subscribers.find(x => x.id === renewModalSubId);
         const moisNum = parseInt(renewMois) || 0;
         const tarif = getTarif(s?.service);
-        const prixAuto = tarif * moisNum;
         const today2 = today();
+
+        const handleRenewDateDebutChange = (val) => {
+          setRenewDateDebut(val);
+          // On pourrait recalculer la date de fin si elle n'est pas override, mais on laisse l'utilisateur la modifier.
+        };
+
         const dateFinAuto = (() => {
           if (!moisNum) return "";
-          const d = new Date(today2);
+          const dateDebut = renewDateDebut || today2;
+          const d = new Date(dateDebut);
           d.setMonth(d.getMonth() + moisNum);
           return d.toISOString().slice(0, 10);
         })();
+
         return (
           <div style={S.modalBg} onClick={e => e.target === e.currentTarget && setRenewModalSubId(null)}>
             <div style={{ ...S.modal, maxWidth: 380 }}>
@@ -2354,19 +2295,29 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 9, marginBottom: 18 }}>
                   <div style={{ background: "#090e1c", borderRadius: 9, padding: "10px 12px", border: "1px solid rgba(16,185,129,.25)" }}>
                     <label style={S.label}>Somme FCFA {renewPrixOverride === "" ? <span style={{ color: "#10b981", fontWeight: 400 }}>auto</span> : <span style={{ color: "#f59e0b", fontWeight: 400 }}>modifié</span>}</label>
-                    <input style={{ ...S.input, padding: "6px 8px", fontSize: 15, fontWeight: 800, color: "#10b981", background: "transparent", border: "none", width: "100%" }} type="number" placeholder={prixAuto > 0 ? prixAuto.toString() : "0"} value={renewPrixOverride} onChange={e => setRenewPrixOverride(e.target.value)} />
+                    <input style={{ ...S.input, padding: "6px 8px", fontSize: 15, fontWeight: 800, color: "#10b981", background: "transparent", border: "none", width: "100%" }} type="number" placeholder={tarif * moisNum > 0 ? (tarif * moisNum).toString() : "0"} value={renewPrixOverride} onChange={e => setRenewPrixOverride(e.target.value)} />
                   </div>
                   <div style={{ background: "#090e1c", borderRadius: 9, padding: "10px 12px", border: "1px solid rgba(16,185,129,.25)" }}>
                     <label style={S.label}>Net FCFA {renewNetOverride === "" ? <span style={{ color: "#10b981", fontWeight: 400 }}>auto</span> : <span style={{ color: "#f59e0b", fontWeight: 400 }}>modifié</span>}</label>
-                    <input style={{ ...S.input, padding: "6px 8px", fontSize: 15, fontWeight: 800, color: "#10b981", background: "transparent", border: "none", width: "100%" }} type="number" placeholder={prixAuto > 0 ? prixAuto.toString() : "0"} value={renewNetOverride} onChange={e => setRenewNetOverride(e.target.value)} />
+                    <input style={{ ...S.input, padding: "6px 8px", fontSize: 15, fontWeight: 800, color: "#10b981", background: "transparent", border: "none", width: "100%" }} type="number" placeholder={tarif * moisNum > 0 ? (tarif * moisNum).toString() : "0"} value={renewNetOverride} onChange={e => setRenewNetOverride(e.target.value)} />
                   </div>
                   <div style={{ background: "#090e1c", borderRadius: 9, padding: "10px 12px", border: "1px solid rgba(96,165,250,.2)" }}>
-                    <label style={S.label}>Nouvelle date début (auto)</label>
-                    <div style={{ fontSize: 13, fontWeight: 600, color: "#60a5fa" }}>{fmtDate(today2)}</div>
+                    <label style={S.label}>Date de début</label>
+                    <input
+                      style={{ ...S.input, padding: "6px 8px", fontSize: 13, fontWeight: 600, color: "#60a5fa", background: "transparent", border: "none", width: "100%" }}
+                      type="date"
+                      value={renewDateDebut || ""}
+                      onChange={e => handleRenewDateDebutChange(e.target.value)}
+                    />
                   </div>
                   <div style={{ background: "#090e1c", borderRadius: 9, padding: "10px 12px", border: renewDateFinOverride ? "1px solid rgba(245,158,11,.4)" : "1px solid rgba(96,165,250,.2)" }}>
                     <label style={S.label}>Nouvelle date fin {renewDateFinOverride ? <span style={{ color: "#f59e0b", fontWeight: 400 }}>modifiée</span> : <span style={{ color: "#60a5fa", fontWeight: 400 }}>auto</span>}</label>
-                    <input style={{ ...S.input, padding: "6px 8px", fontSize: 12, fontWeight: 600, color: renewDateFinOverride ? "#f59e0b" : "#60a5fa", background: "transparent", border: "none", width: "100%" }} type="date" value={renewDateFinOverride || dateFinAuto} onChange={e => setRenewDateFinOverride(e.target.value !== dateFinAuto ? e.target.value : "")} />
+                    <input
+                      style={{ ...S.input, padding: "6px 8px", fontSize: 13, fontWeight: 600, color: renewDateFinOverride ? "#f59e0b" : "#60a5fa", background: "transparent", border: "none", width: "100%" }}
+                      type="date"
+                      value={renewDateFinOverride || dateFinAuto}
+                      onChange={e => setRenewDateFinOverride(e.target.value !== dateFinAuto ? e.target.value : "")}
+                    />
                   </div>
                 </div>
               )}
@@ -2379,100 +2330,12 @@ deleteSubscriber:{id} | toggleStatut:{id,statut:"Actif"|"Inactif"|"En attente"} 
         );
       })()}
 
-      {/* Modal Effacer historique */}
-      {showDelHist && (
-        <div style={S.modalBg} onClick={e => e.target === e.currentTarget && setShowDelHist(false)}>
-          <div style={{ ...S.modal, maxWidth: 360, textAlign: "center" }}>
-            <div style={{ fontSize: 36, marginBottom: 14 }}>⚠️</div>
-            <div style={{ fontSize: 16, fontWeight: 800, color: "#dde3f0", marginBottom: 8 }}>Effacer tout l'historique ?</div>
-            <p style={{ fontSize: 13, color: "#3d5070", lineHeight: 1.6, marginBottom: 22 }}>Cette action est irréversible.</p>
-            <div style={{ display: "flex", gap: 9 }}>
-              <button style={{ ...S.ghost, flex: 1 }} onClick={() => setShowDelHist(false)}>Annuler</button>
-              <button style={{ ...S.danger, flex: 1 }} onClick={clearHistory}>Effacer tout</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ─── Bouton flottant IA ─────────────────────────────────────────────── */}
-      {currentAdmin && !aiOpen && (
-        <button
-          onClick={() => setAiOpen(true)}
-          style={{ position: "fixed", bottom: 32, right: 32, width: 56, height: 56, borderRadius: "50%", background: "linear-gradient(135deg,#e02020,#b01010)", border: "2px solid rgba(224,32,32,.35)", cursor: "pointer", fontSize: 24, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 4px 24px rgba(224,32,32,.6)", zIndex: 900 }}
-        >🤖</button>
-      )}
-
-      {/* ─── Panel Chat IA (desktop) ────────────────────────────────────────── */}
-      {aiOpen && (
-        <div style={{ position: "fixed", bottom: 32, right: 32, width: 420, height: 620, background: "#060a14", border: "1px solid #1e293b", borderRadius: 20, zIndex: 1000, display: "flex", flexDirection: "column", boxShadow: "0 16px 60px rgba(0,0,0,.7)", overflow: "hidden" }}>
-
-          {/* Header */}
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 16px", borderBottom: "1px solid #141d2e", background: "#0b1120", flexShrink: 0 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <div style={{ width: 38, height: 38, borderRadius: "50%", background: "linear-gradient(135deg,#e02020,#b01010)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18, boxShadow: "0 2px 10px rgba(224,32,32,.4)" }}>🤖</div>
-              <div>
-                <div style={{ fontWeight: 800, color: "#dde3f0", fontSize: 15, fontFamily: "system-ui,sans-serif" }}>Admin IA TechFusion</div>
-                <div style={{ fontSize: 11, color: "#10b981", fontFamily: "system-ui,sans-serif" }}>● En ligne · Llama 4 Scout</div>
-              </div>
-            </div>
-            <button onClick={() => setAiOpen(false)} style={{ background: "rgba(100,116,139,.1)", border: "1px solid #1e293b", borderRadius: 8, cursor: "pointer", color: "#64748b", fontSize: 16, padding: "6px 10px", fontFamily: "system-ui,sans-serif" }}>✕</button>
-          </div>
-
-          {/* Messages */}
-          <div style={{ flex: 1, overflowY: "auto", padding: "16px 14px", display: "flex", flexDirection: "column", gap: 10 }}>
-            {aiMessages.map((msg, i) => (
-              <div key={i} style={{ display: "flex", justifyContent: msg.role === "user" ? "flex-end" : "flex-start" }}>
-                {msg.role === "assistant" && (
-                  <div style={{ width: 26, height: 26, borderRadius: "50%", background: "#e02020", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, marginRight: 8, flexShrink: 0, alignSelf: "flex-end" }}>🤖</div>
-                )}
-                <div style={{ maxWidth: "80%", background: msg.role === "user" ? "rgba(224,32,32,.15)" : "#0f1525", border: `1px solid ${msg.role === "user" ? "rgba(224,32,32,.3)" : "#1e293b"}`, borderRadius: msg.role === "user" ? "16px 16px 4px 16px" : "16px 16px 16px 4px", padding: "10px 14px", fontSize: 13, color: "#dde3f0", lineHeight: 1.6, whiteSpace: "pre-wrap", fontFamily: "system-ui,sans-serif" }}>
-                  {msg.content}
-                </div>
-              </div>
-            ))}
-            {aiLoading && (
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <div style={{ width: 26, height: 26, borderRadius: "50%", background: "#e02020", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12 }}>🤖</div>
-                <div style={{ background: "#0f1525", border: "1px solid #1e293b", borderRadius: "16px 16px 16px 4px", padding: "10px 16px", color: "#64748b", fontSize: 13, fontFamily: "system-ui,sans-serif" }}>⏳ Traitement...</div>
-              </div>
-            )}
-            {aiPendingAction && !aiLoading && (
-              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
-                <button onClick={() => sendAiMessage("oui")} style={{ background: "rgba(16,185,129,.15)", border: "1px solid rgba(16,185,129,.35)", borderRadius: 20, padding: "8px 18px", cursor: "pointer", color: "#10b981", fontSize: 13, fontWeight: 700, fontFamily: "system-ui,sans-serif" }}>✅ Oui, confirmer</button>
-                <button onClick={() => sendAiMessage("non")} style={{ background: "rgba(239,68,68,.1)", border: "1px solid rgba(239,68,68,.3)", borderRadius: 20, padding: "8px 18px", cursor: "pointer", color: "#ef4444", fontSize: 13, fontWeight: 700, fontFamily: "system-ui,sans-serif" }}>❌ Non</button>
-              </div>
-            )}
-            <div ref={aiEndRef} />
-          </div>
-
-          {/* Suggestions rapides */}
-          {aiMessages.length <= 1 && (
-            <div style={{ padding: "0 14px 8px", display: "flex", gap: 6, flexWrap: "wrap", flexShrink: 0 }}>
-              {["Combien d'abonnés actifs ?","Quel est mon capital ?","Liste les abonnés qui expirent bientôt","Donne-moi un bilan du mois"].map(s => (
-                <button key={s} onClick={() => sendAiMessage(s)} style={{ background: "#0f1525", border: "1px solid #1e293b", borderRadius: 20, padding: "6px 12px", cursor: "pointer", color: "#94a3b8", fontSize: 11, fontFamily: "system-ui,sans-serif", whiteSpace: "nowrap" }}>{s}</button>
-              ))}
-            </div>
-          )}
-
-          {/* Input */}
-          <div style={{ padding: "10px 14px 16px", borderTop: "1px solid #141d2e", background: "#0b1120", display: "flex", gap: 8, alignItems: "flex-end", flexShrink: 0 }}>
-            <textarea
-              value={aiInput}
-              onChange={e => setAiInput(e.target.value)}
-              onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendAiMessage(); } }}
-              placeholder="Message à l'IA... (Entrée pour envoyer)"
-              rows={1}
-              style={{ flex: 1, background: "#090e1c", border: "1px solid #1e293b", borderRadius: 20, padding: "11px 16px", color: "#dde3f0", fontSize: 14, fontFamily: "system-ui,sans-serif", resize: "none", outline: "none", lineHeight: 1.4 }}
-            />
-            <button
-              onClick={() => sendAiMessage()}
-              disabled={!aiInput.trim() || aiLoading}
-              style={{ width: 44, height: 44, borderRadius: "50%", background: aiInput.trim() && !aiLoading ? "#e02020" : "#1e293b", border: "none", cursor: aiInput.trim() && !aiLoading ? "pointer" : "default", fontSize: 17, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, color: "#fff", transition: "background .2s" }}
-            >➤</button>
-          </div>
-
-        </div>
-      )}
+      {/* Modal de confirmation de suppression */}
+      <ConfirmDeleteModal
+        data={confirmDelete}
+        onCancel={() => setConfirmDelete(null)}
+        onConfirm={runConfirmedDelete}
+      />
 
     </div>
   );
